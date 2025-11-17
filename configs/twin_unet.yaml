@@ -1,0 +1,15 @@
+data:
+  root: "C:/Users/LiamMiller/imagine/export_miller"
+  csv:  "morphea_image_metadata_anon.csv"
+model:
+  in_channels: 204
+  num_classes: 2
+  bilinear: false
+  base: 64
+train:
+  batch_size: 1
+  epochs: 1
+  lr: 1e-3
+  weight_decay: 1e-4
+  device: "cuda"
+  save_dir: "checkpoints/twin_unet"
