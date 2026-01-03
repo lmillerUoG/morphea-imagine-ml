@@ -29,7 +29,7 @@ class TwinUNetClassifier(nn.Module):
 
         # twin-specific classifier (replaces Up/OutConv)
         self.fusion = (TwinFusion(bottleneck_channels)) # |fm - fc| -> 1x1 conv
-        self.head = (TwinHead(bottleneck_channels, n_classes))  # GAP -> linear
+        self.head = (TwinHead(bottleneck_channels, n_classes, topk=0.05))  # top-k spatial pooling -> linear classifier
 
     def _encode(self, x):
         """ Run one branch of the encoder"""
@@ -43,7 +43,7 @@ class TwinUNetClassifier(nn.Module):
     def forward(self, x_m, x_c):
         """
         x_m: (B, C, H, W) - morphea/lesion
-        x_c: (B, C, H, W) - control#
+        x_c: (B, C, H, W) - control
         return: logits (B, n_classes)
         """
         fm = self._encode(x_m)  # encode branch A

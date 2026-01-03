@@ -4,7 +4,7 @@ from torch.utils.data import DataLoader
 import sys
 from pathlib import Path
 
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
@@ -16,26 +16,49 @@ from src.models.twin_unet.twin_unet_model import TwinUNetClassifier
 def evaluate(model, loader, device, amp=False):
     """Return classificatrion accuracy on a given DataLoader"""
     model.eval()
+    tp = tn = fp = fn = 0
     correct, total = 0, 0
 
     for batch in loader:
-        xm = batch['x_m'].to(device, dtype=torch.float32)   # morphea cube
-        xc = batch['x_c'].to(device, dtype=torch.float32)   # control cube
+        x_m = batch['x_m'].to(device, dtype=torch.float32)   # morphea cube
+        x_c = batch['x_c'].to(device, dtype=torch.float32)   # control cube
+        y = batch['label'].to(device, dtype=torch.long)     # activity label
 
-        # prefer label from dataset, otherwise assume class '1'
-        if 'label' in batch:
-            y = batch['label'].to(device, dtype=torch.long)
-        else:
-            y = torch.ones(xm.size(0), dtype=torch.long, device=device)
-
-        # mixed precision
+        # mixed precision inference
         with torch.autocast(device_type=(device.type if device.type != 'mps' else 'cpu'), enabled=amp):
-            logits = model(xm, xc)           # forward pass
+            logits = model(x_m, x_c)           # forward pass
+
         preds = logits.argmax(dim=1)         # predicted class
+
+        # accuracy bookeeping
         correct += (preds == y).sum().item() # count correct
         total += y.size(0)                   # count total
-        accuracy = (correct/max(total, 1)) if total else 0.0
-    return accuracy
+        
+        # confusion matrix for binary (0/1)
+        # positive class = 1 (active)
+        tp += ((preds == 1) & (y == 1)).sum().item()
+        tn += ((preds == 0) & (y == 0)).sum().item()
+        fp += ((preds == 1) & (y == 0)).sum().item()
+        fn += ((preds == 0) & (y == 1)).sum().item()
+
+    accuracy = correct/max(total, 1)
+
+    recall = tp / max(tp + fn, 1)
+    precision = tp / max (tp + fp, 1)
+    f1 = (2 * tp) / max((2 * tp + fp + fn), 1)
+    specificity = tn / max(tn + fp, 1)
+    balanced_acc = 0.5 * (recall + specificity)
+
+    return {
+        "accuracy" : accuracy,
+        "balanced_acc": balanced_acc,
+        "tp": tp, "tn": tn, "fp": fp, "fn": fn,
+        "recall":recall,
+        "precision": precision,
+        "specificity": specificity,
+        "f1" : f1,
+        "n": total
+    }
 
 def main():
     """CLI to evaluate a saved checkpoint on the test split."""
@@ -51,25 +74,27 @@ def main():
     args = p.parse_args()
 
     # build test set loader 
-    ds_test = ImagineExportPairs(root=args.dir_export, csv_name=args.csv_name, subset='Test')
+    ds_test = ImagineExportPairs(root=args.dir_export, csv_name=args.csv_name, subset='test')
     dl_test = DataLoader(ds_test, batch_size=args.batch_size, shuffle=False, 
                         num_workers=args.num_workers, pin_memory=True)
     
     # device + model
     device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
-    model = TwinUNetClassifier(in_channels=args.ckpt, map_location=device, num_classes=args.classes).to(device)
+    model = TwinUNetClassifier(n_channels=args.in_channels, n_classes=args.classes, bilinear=False).to(device)
 
     # load checkpoint, accept raw stat_dict or dict with 'model'
     state = torch.load(args.ckpt, map_location=device)
     if isinstance(state, dict) and 'model' in state:
         sd = state['model']
     else:
-        state = state
+        sd = state
     model.load_state_dict(sd)
 
     # evaluate accuarcy
-    acc = evaluate(model, dl_test, device, amp=args.amp)
-    print(f'Test accuracy: {acc:.4f}')
+    metrics = evaluate(model, dl_test, device, amp=args.amp)
+    print(f"Test: accuracy {metrics['accuracy']:.4f} | balanced acc {metrics['balanced_acc']:.4f} "
+          f"\nrecall {metrics['recall']:.4f} | precision {metrics['precision']:.4f} | specificity {metrics['specificity']:.4f} | f1-score {metrics['f1']:.4f}"
+          f"\nTP {metrics['tp']}, TN {metrics['tn']}, FP {metrics['fp']}, FN {metrics['fn']} | Total {metrics['n']}")
 
 if __name__ == '__main__':
     main()

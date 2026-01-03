@@ -10,18 +10,17 @@ from torch import optim
 from torch.utils.data import DataLoader
 from tqdm import tqdm
 
-import wandb
 import sys
 
 # add project root to sys.path so "src" can be imported when running this script directly
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 # twin model + pair dataset
 from src.data.imagine_export_pairs import ImagineExportPairs
 from src.models.twin_unet.twin_unet_model import TwinUNetClassifier
-from scripts.twin_unet_evaluate import evaluate
+from scripts.twin_unet.evaluate_twin_unet import evaluate
 
 dir_checkpoint = Path('checkpoints/twin_unet')
 
@@ -44,25 +43,21 @@ def train_model(
     # 1) Build train/val datasets from anonymised export
     train_set = ImagineExportPairs(root=export_root, csv_name=csv_name, subset="train") # returns dict with x_m, x_c, label
     val_set = ImagineExportPairs(root=export_root, csv_name=csv_name, subset='val') # validation split
+    test_set = ImagineExportPairs(root=export_root, csv_name=csv_name, subset='test') # test split
 
     # 2) Dataloaders
     loader_args = dict(batch_size=batch_size, num_workers=os.cpu_count(), pin_memory=True)
     train_loader = DataLoader(train_set, shuffle=True, **loader_args) # shuffle for training
     val_loader = DataLoader(val_set, shuffle=False, drop_last=False, **loader_args)
 
-    # 3) Init Weights + Biases 
-    experiment = wandb.init(project='U-Net-Twin', resume='allow', anonymous='must')
-    experiment.config.update(dict(
-        epochs=epochs, batch_size=batch_size, learning_rate=learning_rate,
-        save_checkpoint=save_checkpoint, amp=amp
-    ))
 
-    logging.info(f'''Starting training (Twin U-Net classifier):
+    logging.info(f'''Starting training (Twin U-Net activity classifier):
         Epochs:          {epochs}
         Batch size:      {batch_size}
         Learning rate:   {learning_rate}
         Training size    {len(train_set)}
         Validation size: {len(val_set)}
+        Test size :      {len(test_set)}
         Checkpoints:     {save_checkpoint}
         Device:          {device.type}
         Mixed Precision: {amp}
@@ -72,9 +67,8 @@ def train_model(
     optimiser = optim.RMSprop(model.parameters(), lr=learning_rate,
                               weight_decay=weight_decay, momentum=momentum, foreach=True)
     scheduler = optim.lr_scheduler.ReduceLROnPlateau(optimiser, mode='max', patience=5) # maximise accuracy
-    grad_scaler = torch.cuda.amp.GradScaler(enabled=amp) # amp scaler
+    grad_scaler = torch.amp.GradScaler(enabled=amp) # amp scaler
     criterion = nn.CrossEntropyLoss() # classification loss
-    global_step = 0
 
     # 5) Epoch loop
     for epoch in range(1, epochs + 1):
@@ -85,12 +79,10 @@ def train_model(
 
         with tqdm(total=len(train_set), desc=f'Epoch {epoch}/{epochs}', unit='pair') as pbar:
             for batch in train_loader:
-                # fetch paired iputs from dataset
-                xm = batch['x_m'] # morphea (B, 204, 512, 512)
-                xc = batch['x_c'] # control (B, 204, 512, 512)
-
-                # use provided label if present, default class "1" otherwise
-                y = batch.get('label', torch.ones(xm.size(0), dtype=torch.long))
+                # fetch paired inputs from dataset
+                xm = batch['x_m']   # lesion cube (B, 204, 512, 512)
+                xc = batch['x_c']   # control cube (B, 204, 512, 512)
+                y = batch['label']  # activity label (0/1)
 
                 # move tensors to device and set dtype/memory format
                 xm = xm.to(device=device, dtype=torch.float32, memory_format=torch.channels_last)
@@ -119,30 +111,10 @@ def train_model(
                 epoch_loss += loss.item() * bs
                 epoch_acc += acc * bs
                 seen += bs
-
-                # wandb logging per step
-                global_step += 1
-                experiment.log({'train loss': loss.item(),
-                                'train acc': acc,
-                                'step': global_step,
-                                'epoch': epoch})
                 
                 # tqdm progress bar update
                 pbar.update(bs)
                 pbar.set_postfix(**{'loss (batch)': loss.item(), 'acc (batch)': acc})
-
-                # mid-epoch evaluation
-                division_step = max(len(train_set) // (5 * max(bs, 1)), 0)
-                if division_step > 0 and (global_step % division_step == 0):
-                    val_acc = evaluate(model, val_loader, device, amp=amp)   # call separate evaluator
-                    scheduler.step(val_acc)
-                    logging.info(f'Validation accuracy: {val_acc:.4f}')
-                    try:
-                        experiment.log({'learning rate': optimiser.param_groups[0]['lr'],
-                                        'validation acc': val_acc,
-                                        'step': global_step, 'epoch': epoch})
-                    except:
-                        pass
 
         # end-of-epoch averages
         epoch_loss /= max(seen, 1)
@@ -150,14 +122,20 @@ def train_model(
         logging.info(f'Epoch {epoch} done | loss {epoch_loss:.4f} | acc {epoch_acc:.4f}')
 
         # final epoch evaluation
-        val_acc = evaluate(model, val_loader, device, amp=amp)
-        scheduler.step(val_acc) # update LR scheduler with validation accuracy
-        logging.info(f'End-epoch validation accuracy: {val_acc:.4f}')
-        try:
-            experiment.log({'epoch loss': epoch_loss, 'epoch acc:': epoch_acc,
-                            'validation acc (end)': val_acc, 'epoch': epoch})
-        except:
-            pass
+        val_metrics = evaluate(model, val_loader, device, amp=amp)
+
+        # after adding more performance metrics, scheduler still expects a scalar
+        scheduler.step(val_metrics["accuracy"]) # update LR scheduler with validation accuracy
+
+        logging.info(f'End-epoch validation: acc %.4f | balanced acc %.4f | recall %.4f | precision %.4f | specificity %.4f | f1-score %.4f \nTP %d, TN %d, FP %d, FN %d | Total = %d',
+                     val_metrics['accuracy'],
+                     val_metrics['balanced_acc'],
+                     val_metrics['recall'],
+                     val_metrics['precision'],
+                     val_metrics['specificity'],
+                     val_metrics['f1'],
+                     val_metrics['tp'], val_metrics['tn'], val_metrics['fp'], val_metrics['fn'], 
+                     val_metrics['n'])
         
         # save checkpoints
         if save_checkpoint:
@@ -168,7 +146,7 @@ def train_model(
 
 def get_args():
     """CLI args"""
-    parser = argparse.ArgumentParser(description='Train Twin U-Net on Morphea-Control pairs')
+    parser = argparse.ArgumentParser(description='Train Twin U-Net to classify lesion activity from lesion-control HSI pairs')
     parser.add_argument('--epochs', '-e', type=int, default=5, help='Number of epochs')
     parser.add_argument('--batch-size', '-b', dest='batch_size', type=int, default=1, help='Batch size')
     parser.add_argument('--learning-rate', '-l', type=float, default=1e-3, help='Learning rate')
@@ -177,7 +155,7 @@ def get_args():
     parser.add_argument('--classes', '-c', type=int, default=2, help='Number of classes')
     parser.add_argument('--in-channels', type=int, default=204, help='Input channels (bands)')
     parser.add_argument('--dir-export', type=str, default='data/export_miller', help='Folder with *_cube.dat + CSV')
-    parser.add_argument('--csv-name', type=str, default='morphea_image_metadat_anon.csv', help='CSV filename')
+    parser.add_argument('--csv-name', type=str, default='morphea_image_metadata_anon.csv', help='CSV filename')
     parser.add_argument('--dir-checkpoint', type=str, default='checkpoints/twin_unet', help='Checkpoint folder')
     return parser.parse_args()
 

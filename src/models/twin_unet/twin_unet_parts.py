@@ -27,7 +27,7 @@ class DoubleConv(nn.Module):
 class Down(nn.Module):
     """
     Downscaling with MaxPool(2) then DoubleConv
-    halves Hand W, doubles channels
+    halves H and W, increases channels
     """
     def __init__(self, in_channels, out_channels):
         super().__init__()
@@ -54,14 +54,27 @@ class TwinFusion(nn.Module):
     
 class TwinHead(nn.Module):
     """
-    Classification head: global avg pooling -> linear -> logits
+    Classification head: top-k pooling pooling -> linear -> logits
     """
-    def __init__(self, channels, num_classes):
+    def __init__(self, channels, num_classes, topk=0.05):
         super().__init__()
         self.fc = nn.Linear(channels, num_classes)
+        self.topk = topk 
 
     def forward(self, z):
-        # z: (B, C, H', W') -> (B, C)
-        z = F.adaptive_avg_pool2d(z, output_size=1)
-        z = z.flatten(1)
-        return self.fc(z)
+        # z: (B, C, H', W')
+
+        # comnpute number of spatial positions for top-k pooling
+        B, C, H, W = z.shape
+        N = H * W
+        # reshape tensor to a flattened list so it can be ranked
+        zf = z.view(B, C, N)
+
+        # choose k
+        k = max(1, int(round(self.topk * N)))
+
+        # compute top k values and average from selected values
+        top_vals = torch.topk(zf, k=k, dim=2).values   # (B, C, k)
+        pooled = top_vals.mean(dim=2)  # (B, C)
+
+        return self.fc(pooled)

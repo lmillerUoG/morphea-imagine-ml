@@ -8,21 +8,17 @@ import torch.nn.functional as F
 from torch.utils.data import DataLoader
 import sys
 
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-
-from src.data.imaging_export_pairs import ImagineExportPairs
+from src.data.imagine_export_pairs import ImagineExportPairs
 from src.models.twin_unet.twin_unet_model import TwinUNetClassifier
 
 @torch.inference_mode()
-def predict_pairs(model,
-                  loader,
-                  device,
-                  out_csv) -> None:
+def predict_pairs(model, loader, device, out_csv) -> None:
     """
-    run predictyion on a Dataloader of morphea-control pairs and save result to csv
+    run prediction on a Dataloader of morphea-control pairs and save result to csv
     """
     logging.info(f"Writing predictions to: {out_csv}")
     out_csv.parent.mkdir(parents=True, exist_ok=True)
@@ -36,10 +32,10 @@ def predict_pairs(model,
             # move tensors to device
             x_m = batch["x_m"].to(device=device, dtype=torch.float32)
             x_c = batch["x_c"].to(device=device, dtype=torch.float32)
-            pair_ids = batch=["pair_id"]    # list of strings
+            pair_ids = batch["pair_id"]    # list of strings
             
             # forward pass
-            logits = model(x_m, x_c)    # (B, num_classes)
+            logits = model(x_m=x_m, x_c=x_c)    # (B, num_classes)
             probs = F.softmax(logits, dim=1)    # (B, num_classes)
             preds = probs.argmax(dim=1) # (B,)
 
@@ -47,7 +43,7 @@ def predict_pairs(model,
             for pid, p, pred in zip(pair_ids, probs, preds):
                 p0 = float(p[0].item())
 
-                if p.numel > 1:
+                if p.numel() > 1:
                     p1 = float(p[1].item())
                 else:
                     p1 = 0.0
@@ -95,7 +91,7 @@ if __name__ == '__main__':
         out_csv = out_dir / args.out_name
 
     # device
-    device = torch.device('cuda' if torch.cude.is_available() else 'cpu')
+    device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
     logging.info(f'Using device: {device}')
 
     # dataset + DataLoader
