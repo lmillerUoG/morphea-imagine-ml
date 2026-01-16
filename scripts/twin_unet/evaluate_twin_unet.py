@@ -147,7 +147,7 @@ def main():
     out_dir.mkdir(parents=True, exist_ok=True)
 
     if args.out_name is None:
-        out_csv = out_dir / f"fold_{args.fold_idx}_predictions_val"
+        out_csv = out_dir / f"fold_{args.fold_idx}_predictions_val.csv"
     else:
         out_csv = out_dir / args.out_name
 

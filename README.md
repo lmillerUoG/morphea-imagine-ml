@@ -10,21 +10,22 @@
 
 ## Project Overview
 
-This repository contains the code and experiments for my EE5115 Masters Project, which investigates deep learning methods for morphea lesion analysis using **U-Net** and **Twin U-Net** architectures.
-The project addresses two related but distinct tasks:
-1. **Lesion segmentation**, using an adapted baseline U-Net architecture applied to RGB dermoscopic imagery.
-2. **Lesion activity classification (active vs inactive morphea)**, using a Twin U-Net–based model operating on paired hyperspectral (HSI) lesion–control image data.
+This repository contains the code and experiments for my EE5115 Masters Project, which investigates deep learning-based classification of morphea lesion activity using hyperspectal imaging (HSI).
+The primary task of this project is binary classification:
+- **Active vs inactive morphea lesions**, using paired hyperspectral lesion control data.
+A conventional U-Net segmentation model is included only as an initial architectural and downsampling baseline, replicated to validate preprocessing, optimisation and training stability. Segmentation is not the focus of this work and the baseline model will be removed eventually.
+
 Hyperspectral imaging provides detailed spectral reflectance information across **204 wavelength bands** which allows analysis of subtle tissue differences that are not visible in standard RGB imaging. For the classification task, each morphea lesion is paired with a matched healthy region to allow the model to learn relative spectral differences between diseased and healthy tissue.
 
-The project began by replicating a working U-Net segmentation baseline model from an open-source implementation ([milesial/Pytorch-UNet](https://github.com/milesial/Pytorch-UNet)). Building on this foundation, the work was extended to include:
-- Development of a **Twin U-Net classifier** with shared encoder weights to process **paired lesion-control hyperspectral cubes**.
-- Implementation of **deterministic, stratified splitting** suitable for small medical datasets.
-- Evaluation using class-sensitive metrics such as recall, precision, balanced accuracy and F1-score.
-Ground-truth lesion masks are used during preprocessing to extract lesion and control regions from hyperspectral images, but not provided as inputs to the classification  model to ensure that predictions are based solely on spectral information.
+The project began by replicating a working U-Net segmentation baseline model from an open-source implementation ([milesial/Pytorch-UNet](https://github.com/milesial/Pytorch-UNet)). Building on this foundation, the project introduces a **Paired Encoder Classifier** that:
+- operates on paired lesion-control hyperspectral cubes.
+- uses shared encoder weights.
+- performs late feature fusion.
+- outputs global lesion activity prediction.
 
 ---
 
-## Baseline Architecture
+## Baseline Architecture (Segmentation - Reference Only)
 
 The baseline model is a **U-Net** architecture *(Ronneberger et al., 2015)*, consisting of:
 - **Encoder (Downsampling path)**: series of convolutional and pooling layers that capture semantic features
@@ -33,19 +34,69 @@ The baseline model is a **U-Net** architecture *(Ronneberger et al., 2015)*, con
 
 ---
 
-## Twin U-Net Architecture
+## Paired Encoder Classifier Architecture
+The paired encoder classifier is the core model of this project designed for binary classification.
 
 The Twin U-Net extends the standard U-Net design to enable paired-input learning for lesion activity classification.
 
-Key characteristics of the Twin U-Net include:
-- **Two parallel input branches**, receiving:
-  - a morphea lesion hyperspectral cube
-  - a matched healthy control hyperspectral cube
-- **Shared encoder weights** across both branches to make sure a common feature representation and encouraging the network to on **relative spectral differences** rather than absolute intensity values.
-- **Feature fusion** at the bottleneck, combining information from lesion and control pathways.
-- A **classification head** that outputs a binary prediction indicating whether the lesion is **active or inactive**.
-The architecture is designed to utilise paired medical data while controlling model complexity in a small sample setting.
+**Forward Pass**:
+### Input Structure
+Each sample consists of a paired hyperspectral input:
+- Lesion cube: morphea region
+- Control cube: matched healthy skin region
+Both inputs have shape: *(B, C, H, W)*    where C = 204 spectral bands
 
+### Shared Encoder (Downsampling)
+Both lesion and control inputs are passed through the **same encoder network with shared weights**.
+This encoder is structurally inspired by U-Net's contracting path but **changes at the bottleneck**.
+
+Each encoder stage consists of:
+- Two 3x3 convolutions
+- Group Normalisation
+- ReLU activation
+- Maxpooling for spatial downsampling
+
+### Late Feature Fusion
+Feature fusion is used only at the bottleneck, where spatial resolution is lowest and semantic abstraction is highest.
+Fusion is performed via: *fd = |fm - fc|*
+The absoulte difference models how lesion features differ from healthy tissue.
+
+A 1x1 convolution is then applied to mix channels while preseving spatial structure.
+
+### Classification Head
+The fused represtation is converted into global prediction using:
+- Adaptive global average pooling
+- Flattening
+- Fully connected layer
+  
+This produces logits for:
+- Class 0: inactive morphea
+- Class 1: active morphea
+
+There is no decoder (upsampling path) or pixel-wise output.
+
+---
+
+## Training Objective and Backpropagation
+The model is trained using **weighted cross-entropy loss** to account for class imbalance.
+Training steps:
+1. Paired forward pass through shared encoder
+2. Bottlneck fusion using absolute difference
+3. Global pooling and classification
+4. Loss computation
+5. Backpropagation through:
+   - classification head
+   - fusion layer
+   - shared encoder
+6. Gradient clipping for stability
+7. Optimiser update
+
+Optimiser details:
+- RMSProp optimiser with momentum
+- Weight decay regularisation
+- Learning rate scheduling driven by **balanced accuracy**
+
+---
 
 ## Repository Structure
 
@@ -61,7 +112,6 @@ morphea-imaging-ml/
 |   \---twin_unet
 |
 +---configs
-|       unet_baseline.yaml
 |       twin_unet.yaml
 |
 +---data
@@ -90,13 +140,13 @@ morphea-imaging-ml/
 |   \---twin_unet
 |           train_twin_unet.py
 |           evaluate_twin_unet.py
-|           predict_twin_unet.py
 |
 +---src
 |   |
 |   +---data
 |   |       baseline_dataloading.py
 |   |       imagine_export_pairs.py
+|   |       paired_transforms.py
 |   |
 |   +---models
 |   |   |
@@ -122,7 +172,7 @@ morphea-imaging-ml/
 
 ### 1. Clone this repository
 ```bash
-git clone https://github.com/lmillerUoG/morphea-imaging-ml
+git clone https://github.com/lmillerUoG/morphea-imagine-ml
 cd morphea-imagine-ml
 ```
 
@@ -140,19 +190,7 @@ pip install -r requirements.txt
 
 ### 4. Dataset Setup
 
-#### Baseline (Segmentation)
-Can begin testing using publicly available datasets: 
-**ISIC 2016 Task 1** or **ISIC 2018 Task 1**
-
-Organise files as:
-```
-data/
-|- imgs/
-\- masks/
-
-```
-#### Twin U-Net (Classification)
-The Twin U-Net operates on pre-exported hyperspectral lesion-control cube pairs in ENVI format (.dat/.hdr).
+The Paired Encoder Classifier operates on pre-exported hyperspectral lesion-control cube pairs in ENVI format (.dat/.hdr).
 These cubes are generated during a processing stage using dermatologist provided mask to extract lesion and control regions. Preprocessing scripts are not run as part of model training.
 
 ---
@@ -162,13 +200,16 @@ These cubes are generated during a processing stage using dermatologist provided
 To train the Twin U-Net model for morphea activity classification (active vs inactive) using paired hyperspectral lesion–control data:
 ```bash
 python scripts/twin_unet/train_twin_unet.py \
-    --epochs 10 \
+    --epochs 20 \
     --batch-size 1 \
-    --learning-rate 1e-3 \
+    --learning-rate 1e-4 \
     --in-channels 204 \
     --classes 2 \
     --dir-export data/export_miller \
-    --csv-name morphea_image_metadata_anon.csv
+    --csv-name morphea_image_metadata_anon.csv \
+    --kfold-k 5 \
+    --kfold-idx 0 \
+    --seed 2025
 ```
 
 Arguments
@@ -180,11 +221,14 @@ Arguments
 - `--dir-export`: Directory containing exported lesion-control hyperspectral cubes
 - `--csv-name`: Metadata CSV linking lesion and control cubes with activity labels
 - `--amp`: Enable mixed precision (recommended for GPU)
+- `--kfold-k`: Number of folds used for cross-validation
+- `--fold-idx`: Index of the fold used for validation *(0 ... kfold-k - 1)*
+- `--seed:`Random seed for deterministic fold splitting
 
 During training, the model learns a **shared-weight encoder** for lesion and control cubes, performs **late feature fusion via absolute difference**, and applies a **top-k spatial pooling classification head**.
 Model checkpoints are saved after each epoch to:
 ```bash
-checkpoints/twin_unet/
+checkpoints/twin_unet/fold_<fold-idx>/
 ```
 
 ---
@@ -211,28 +255,16 @@ python scripts/twin_unet/evaluate_twin_unet.py \
     --batch-size 1
 ```
 Metrics are reported to the console and are designed to account for **class imbalance**, which is common in small medical datasets.
----
 
-## Prediction
 
-After training, predictions can be generated for any dataset split (train, val, or test) and exported to CSV:
-```bash
-python scripts/twin_unet/predict_twin_unet.py \
-    --model checkpoints/twin_unet/checkpoint_epoch10.pth \
-    --dir-export data/export_miller \
-    --csv-name morphea_image_metadata_anon.csv \
-    --subset test \
-    --in-channels 204 \
-    --classes 2 \
-    --batch-size 1
-```
 **Output**:
 Predictions are written to:
 ```bash
-outputs/preds/twin_unet/predictions_<subset>.csv
+outputs/preds/twin_unet/predictions_<fold-idx>_predictions_val.csv
 ```
 Each row corresponds to one lesion–control pair and contains:
 - **pair_id**: Anonymised lesion identifier
+- **y_true**: ground truth activity label
 - **prob_class0**: Predicted probability for inactive class
 - **prob_class1**: Predicted probability for active class
 - **pred_class**: Final predicted class label (0 or 1)
@@ -253,8 +285,10 @@ Core libraries:
 ---
 
 ## Future Work
-- Dataset augmentation
-- Combine predict and evaluate scripts
+- Scale images in setup
+- Scale variation for augmentation
+- Reintroduce a separate test set
+- Output visuals for monitoring
 
 ## License and Attribution
 
@@ -262,11 +296,10 @@ The codebase was initially adapted from
 https://github.com/milesial/Pytorch-UNet
 which is released under **MIT License**.
 
-All modifications, dataset integrations and experimental components were developed by **Liam Miller (2025)** as part of EE5115 Masters Project.
+All modifications, dataset integrations and experimental components were developed by **Liam Miller (2025/26)** as part of EE5115 Masters Project.
 
 ---
 
 ## References
 - Ronneberger O., Fisher P. & Brox T. (2015). *U-Net: Convolutional Networks for Biomedical Image Segmentation*. MICCAI.
 - Milesial (2019). *Pytorch-UNet*. GitHub Repository.
-- ISIC Archive: *International Skin Imaging Collaboration* - https://isic-archive.com

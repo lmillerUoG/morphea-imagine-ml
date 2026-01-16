@@ -32,7 +32,7 @@ def train_model(
         save_checkpoint: bool = True,
         amp: bool = False,
         weight_decay: float = 1e-4,
-        momentum: float = 0.25,
+        momentum: float = 0.4,
         gradient_clipping: float = 1.0,
         export_root: str = 'data/export_miller',
         csv_name: str = 'morphea_image_metadata_anon.csv',
@@ -48,12 +48,10 @@ def train_model(
     train_set = ImagineExportPairs(root=export_root, csv_name=csv_name, role='train', kfold_k=kfold_k, fold_idx=fold_idx, seed=seed, transform=train_transform) # training dataset for this fold
     val_set = ImagineExportPairs(root=export_root, csv_name=csv_name, role='val', kfold_k=kfold_k, fold_idx=fold_idx, seed=seed, transform=None) # validation dataset for this fold
 
-
     # 3) Dataloaders
     loader_args = dict(batch_size=batch_size, num_workers=0, pin_memory=False)  # opt: increase num_workers, set pin_memory=True for GPU
     train_loader = DataLoader(train_set, shuffle=True, **loader_args) # shuffle for training data
     val_loader = DataLoader(val_set, shuffle=False, drop_last=False, **loader_args)
-
 
     logging.info(f'''Starting training (Twin U-Net activity classifier):
         Fold:            {fold_idx}/{kfold_k-1}
@@ -72,7 +70,25 @@ def train_model(
                               weight_decay=weight_decay, momentum=momentum, foreach=True)
     scheduler = optim.lr_scheduler.ReduceLROnPlateau(optimiser, mode='max', factor = 0.5, patience=5) # maximise accuracy
     grad_scaler = torch.amp.GradScaler(enabled=amp) # amp scaler
-    criterion = nn.CrossEntropyLoss() # classification loss
+
+    # weighted cross entrpy
+    labels = []
+    for (_,_,label) in train_set.ids:   # use train fold only
+        labels.append(label)            # label is 0/1
+
+    n_1 = sum(labels)
+    n_0 = len(labels) - n_1
+    n_total = len(labels)
+
+    # inverse-frequency weights    (keeps loss roughly stable)
+    w_0 = n_total / (2.0 * max(n_0, 1))
+    w_1 = n_total / (2.0 * max(n_1, 1))
+    class_weights = torch.tensor([w_0, w_1], dtype=torch.float32, device=device)
+    
+    criterion = nn.CrossEntropyLoss(weight=class_weights) # classification loss
+
+    logging.info(f"Weighted Cross-Entropy enabled | train counts: inactive={n_0}, active={n_1} | "
+                 f"weights: inactive={w_0:.3f}, active={w_1:.3f}")
 
     # folder per fold to avoid overwriting
     fold_ckpt_dir = dir_checkpoint / f'fold_{fold_idx}'
