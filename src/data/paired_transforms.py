@@ -9,19 +9,19 @@ class PairedRandomFlipRotate:
     - optionally apply horizontal flip
     Applies to both lesion and control tensors
     """
-    def __call__(self, x_m, x_c):
+    def __call__(self, xm, xc):
         """
         Apply paired random geometric augmentation.
         Called every time a training sample is fetched, "online stochastic augmentation".
         """
         # ensure lesion and control tensors are compatible
-        if x_m.shape != x_c.shape:
+        if xm.shape != xc.shape:
             raise ValueError("Transform expects lesion and control to have identical shapes.")
         
-        if (x_m.ndim != 3) or (x_c.ndim != 3):
+        if (xm.ndim != 3) or (xc.ndim != 3):
             raise ValueError("Transform expects input shape (C, H, W).")
         
-        if x_m.dtype != x_c.dtype:
+        if xm.dtype != xc.dtype:
             raise ValueError("Transform expects lesion and contol to have the same dtype.")
         
         # choose one of 8 transforms uniformly
@@ -33,12 +33,12 @@ class PairedRandomFlipRotate:
 
         # 90 degree rotation (no interpolation)
         if k:
-            x_m = torch.rot90(x_m, k=k, dims=(1, 2))
-            x_c = torch.rot90(x_c, k=k, dims=(1, 2))
+            xm = torch.rot90(xm, k=k, dims=(1, 2))
+            xc = torch.rot90(xc, k=k, dims=(1, 2))
 
         # horizonal flip (width dimension)
         if do_hflip:
-            x_m = torch.flip(x_m, dims=(2,))
-            x_c = torch.flip(x_c, dims=(2,))
+            xm = torch.flip(xm, dims=(2,))
+            xc = torch.flip(xc, dims=(2,))
 
-        return x_m, x_c
+        return xm, xc

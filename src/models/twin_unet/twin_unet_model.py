@@ -29,7 +29,7 @@ class TwinUNetClassifier(nn.Module):
 
         # twin-specific classifier (replaces Up/OutConv)
         self.fusion = (TwinFusion(bottleneck_channels)) # |fm - fc| -> 1x1 conv
-        self.head = (TwinHead(bottleneck_channels, n_classes, topk=0.05))  # top-k spatial pooling -> linear classifier
+        self.head = (TwinHead(bottleneck_channels, n_classes))  # global average pooling -> linear classifier
 
     def _encode(self, x):
         """ Run one branch of the encoder"""
@@ -40,14 +40,14 @@ class TwinUNetClassifier(nn.Module):
         x5 = self.down4(x4) # bottleneck feature map
         return x5
     
-    def forward(self, x_m, x_c):
+    def forward(self, xm, xc):
         """
-        x_m: (B, C, H, W) - morphea/lesion
-        x_c: (B, C, H, W) - control
+        xm: (B, C, H, W) - morphea/lesion
+        xc: (B, C, H, W) - control
         return: logits (B, n_classes)
         """
-        fm = self._encode(x_m)  # encode branch A
-        fc = self._encode(x_c)  # encode branch B (shared weights)
+        fm = self._encode(xm)  # encode branch A
+        fc = self._encode(xc)  # encode branch B (shared weights)
         z = self.fusion(fm, fc) # late fusion at bottleneck resolution
         logits = self.head(z)   # pooled classification
         return logits

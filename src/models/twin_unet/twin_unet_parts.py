@@ -59,7 +59,7 @@ class TwinHead(nn.Module):
     """
     Classification head: global average pooling -> linear -> logits
     """
-    def __init__(self, channels, num_classes, topk=1.0):
+    def __init__(self, channels, num_classes):
         super().__init__()
         self.gap = nn.AdaptiveAvgPool2d(1)  # (B, C, 1, 1)
         self.classifier = nn.Linear(channels, num_classes)

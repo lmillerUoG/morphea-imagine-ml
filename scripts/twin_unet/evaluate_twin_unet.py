@@ -3,9 +3,13 @@ import sys
 import csv
 import logging
 from pathlib import Path
+
 import torch
 import torch.nn.functional as F
 from torch.utils.data import DataLoader
+
+from sklearn.metrics import accuracy_score, balanced_accuracy_score, recall_score, precision_score, f1_score, confusion_matrix, roc_auc_score
+import numpy as np
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 if str(PROJECT_ROOT) not in sys.path:
@@ -17,46 +21,28 @@ from src.models.twin_unet.twin_unet_model import TwinUNetClassifier
 
 @torch.inference_mode()
 def evaluate(model, loader, device, amp=False):
-    """Return classificatrion accuracy on a given DataLoader"""
+    """Return classification accuracy on a given DataLoader"""
     model.eval()
-
-    tp = tn = fp = fn = 0
-    correct, total = 0, 0
 
     rows = []
 
     for batch in loader:
-        x_m = batch['x_m'].to(device, dtype=torch.float32)   # morphea cube
-        x_c = batch['x_c'].to(device, dtype=torch.float32)   # control cube
+        xm = batch['xm'].to(device, dtype=torch.float32)   # morphea cube
+        xc = batch['xc'].to(device, dtype=torch.float32)   # control cube
         y = batch['label'].to(device, dtype=torch.long)     # activity label
         pair_ids = batch['pair_id']
 
         # mixed precision inference
         with torch.autocast(device_type=(device.type if device.type != 'mps' else 'cpu'), enabled=amp):
-            logits = model(x_m, x_c)           # forward pass
+            logits = model(xm, xc)           # forward pass (B, 2)
 
-        probs = F.softmax(logits, dim=1)     # probability of classes
-        preds = probs.argmax(dim=1)         # predicted class
-
-        # metrics bookeeping
-        correct += (preds == y).sum().item() # count correct
-        total += y.size(0)                   # count total
-        
-        # confusion matrix for binary (0/1)
-        # positive class = 1 (active)
-        tp += ((preds == 1) & (y == 1)).sum().item()
-        tn += ((preds == 0) & (y == 0)).sum().item()
-        fp += ((preds == 1) & (y == 0)).sum().item()
-        fn += ((preds == 0) & (y == 1)).sum().item()
+        probs = F.softmax(logits, dim=1)     # probability of classes (B, 2)
+        preds = probs.argmax(dim=1)          # predicted class (B,)
 
         # per-sample rows
         for pid, yt, p, yp in zip(pair_ids, y, probs, preds):
             p0 = float(p[0].item())
-
-            if p.numel() > 1:
-                p1 = float(p[1].item())
-            else:
-                p1 = 0.0
+            p1 = float(p[1].item())
             
             rows.append({
                 "pair_id": str(pid),
@@ -66,22 +52,52 @@ def evaluate(model, loader, device, amp=False):
                 "pred_class": int(yp.item()),
             })
 
-    accuracy = correct/max(total, 1)
-    recall = tp / max(tp + fn, 1)
-    precision = tp / max (tp + fp, 1)
-    f1 = (2 * tp) / max((2 * tp + fp + fn), 1)
-    specificity = tn / max(tn + fp, 1)
-    balanced_acc = 0.5 * (recall + specificity)
+    # build arrays for sklearn
+    # integer class labels
+    y_true = np.array([r['y_true'] for r in rows], dtype=np.int64)
+    y_pred = np.array([r['pred_class'] for r in rows], dtype=np.int64)
+    # continuous scores
+    y_score = np.array([r['prob_class1'] for r in rows], dtype=np.float32)
+
+    # number of samples evaluated, used to avoid computing on empty arrays
+    n = int(y_true.size)
+
+    # confusion matrix
+    cm = confusion_matrix(y_true, y_pred, labels=[0, 1]) if n else np.zeros((2,2), dtype=int)
+    # if fold contains only one class, sklearn may return a non 2x2 matrix
+    if cm.size == 4:
+        tn, fp, fn, tp = cm.ravel()
+    else:
+        tn = fp = fn = tp = 0
+
+    # classification metrics
+    accuracy = accuracy_score(y_true, y_pred) if n else 0.0
+    balanced_acc = balanced_accuracy_score(y_true, y_pred) if n else 0.0
+    recall = recall_score(y_true, y_pred, pos_label=1, zero_division=0) if n else 0.0
+    precision = precision_score(y_true, y_pred, pos_label=1, zero_division=0) if n else 0.0
+    f1 = f1_score(y_true, y_pred, pos_label=1, zero_division=0) if n else 0.0
+
+    # compute specificity, not provided in sklearn for binary
+    if (tn + fp) > 0:
+        specificity = float(tn / (tn + fp))
+    else:
+        specificity = 0.0
+
+    # area under roc, only if both classes exist
+    auroc = np.nan
+    if n and (np.unique(y_true).size == 2):
+        auroc = roc_auc_score(y_true, y_score)
 
     metrics = {
         "accuracy" : accuracy,
         "balanced_acc": balanced_acc,
+        "auroc": auroc,
         "tp": tp, "tn": tn, "fp": fp, "fn": fn,
-        "recall":recall,
+        "recall": recall,
         "precision": precision,
         "specificity": specificity,
         "f1" : f1,
-        "n": total
+        "n": n
     }
 
     return metrics, rows
@@ -111,6 +127,7 @@ def main():
     p.add_argument('--kfold-k', type=int, default=5, help='Number of folds')
     p.add_argument('--fold-idx', type=int, default=0, help='Which fold to use as validation (0..k-1)')
     p.add_argument('--seed', type=int, default=2025, help='Seed for deterministic fold split')
+    p.add_argument('--subset', choices=['val', 'test'], default='test', help='Which split to evaluate')
 
     p.add_argument('--out-dir', type=str, default='outputs/preds/twin_unet', help='Directory to save predictions CSV')
     p.add_argument("--out-name", type=str, default=None, help='Optional custom CSV filename (default: predictions_<subset>.csv)')
@@ -119,8 +136,8 @@ def main():
     logging.basicConfig(level=logging.INFO, format='%(levelname)s: %(message)s')
 
     # build test set loader 
-    val_set = ImagineExportPairs(root=args.dir_export, csv_name=args.csv_name, role='val', kfold_k=args.kfold_k, fold_idx=args.fold_idx, seed=args.seed, transform=None)
-    val_loader = DataLoader(val_set, batch_size=args.batch_size, shuffle=False, num_workers=args.num_workers, pin_memory=False) # can set pin_memory=True for GPU
+    dataset = ImagineExportPairs(root=args.dir_export, csv_name=args.csv_name, role=args.subset, kfold_k=args.kfold_k, fold_idx=args.fold_idx, seed=args.seed, transform=None)
+    loader = DataLoader(dataset, batch_size=args.batch_size, shuffle=False, num_workers=args.num_workers, pin_memory=False) # can set pin_memory=True for GPU
     
     # device & model
     device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
@@ -137,17 +154,23 @@ def main():
     model.load_state_dict(state_dict)
 
     # evaluate metrics
-    metrics, rows = evaluate(model, val_loader, device, amp=args.amp)
-    print(f"Test: accuracy {metrics['accuracy']:.4f} | balanced acc {metrics['balanced_acc']:.4f} "
-          f"\nrecall {metrics['recall']:.4f} | precision {metrics['precision']:.4f} | specificity {metrics['specificity']:.4f} | f1-score {metrics['f1']:.4f}"
-          f"\nTP {metrics['tp']}, TN {metrics['tn']}, FP {metrics['fp']}, FN {metrics['fn']} | Total {metrics['n']}")
+    metrics, rows = evaluate(model, loader, device, amp=args.amp)
+
+    if np.isnan(metrics['auroc']):
+        auroc_str = "nan"
+    else:
+        auroc_str = f"{metrics['auroc']:.4f}"
+
+    print(f'{args.subset.upper()}: accuracy {metrics['accuracy']:.4f} | balanced acc {metrics['balanced_acc']:.4f} | AUROC {auroc_str} '
+          f'\nrecall {metrics['recall']:.4f} | precision {metrics['precision']:.4f} | specificity {metrics['specificity']:.4f} | f1-score {metrics['f1']:.4f} '
+          f'\nTP {metrics['tp']}, TN {metrics['tn']}, FP {metrics['fp']}, FN {metrics['fn']} | Total {metrics['n']}')
 
     # save CSV
     out_dir=Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
     if args.out_name is None:
-        out_csv = out_dir / f"fold_{args.fold_idx}_predictions_val.csv"
+        out_csv = out_dir / f'fold_{args.fold_idx}_predictions_{args.subset}.csv'
     else:
         out_csv = out_dir / args.out_name
 
