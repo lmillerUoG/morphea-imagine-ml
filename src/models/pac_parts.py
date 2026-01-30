@@ -1,4 +1,4 @@
-""" Parts of the Twin U-Net model"""
+""" Parts of the PAC model"""
 # fully connected layers defined in __init__ functions
 # forward function passes data into neural network
 

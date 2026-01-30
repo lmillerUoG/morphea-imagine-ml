@@ -1,8 +1,8 @@
 """ Full assembly of the parts to form the complete network """
 
-from .twin_unet_parts import *
+from .pac_parts import *
 
-class TwinUNetClassifier(nn.Module):
+class PAClassifier(nn.Module):
     def __init__(self, n_channels, n_classes, bilinear=False, base=64):
         """
         n_channels: input bands
@@ -10,7 +10,7 @@ class TwinUNetClassifier(nn.Module):
         bilinear: controls bottleneck factor
         base: base width (64 -> 128 -> 256 -> 512)
         """
-        super(TwinUNetClassifier, self).__init__()
+        super(PAClassifier, self).__init__()
         self.n_channels = n_channels
         self.n_classes = n_classes
         self.bilinear = bilinear

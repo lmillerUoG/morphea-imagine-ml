@@ -171,7 +171,7 @@ class ImagineExportPairs(Dataset):
         X_all = np.arange(len(all_pairs))
 
         # one stratified shuffle split, trainval vs test
-        sss = StratifiedShuffleSplit(n_splits=1, test_size=0.2, random_state=seed)
+        sss = StratifiedShuffleSplit(n_splits=1, test_size=0.15, random_state=seed)
 
         trainval_pairs = []
         test_pairs = []

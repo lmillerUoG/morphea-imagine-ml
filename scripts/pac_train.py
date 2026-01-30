@@ -15,14 +15,14 @@ import numpy as np
 import sys
 
 # add project root to sys.path so "src" can be imported when running this script directly
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-# twin model + pair dataset
+# paired model + pair dataset
 from src.data.imagine_export_pairs import ImagineExportPairs
-from src.models.twin_unet.twin_unet_model import TwinUNetClassifier
-from scripts.twin_unet.evaluate_twin_unet import evaluate
+from src.models.pac_model import PAClassifier
+from scripts.pac_evaluate import evaluate
 from src.data.paired_transforms import PairedRandomFlipRotate
 
 # metrics logging
@@ -84,7 +84,7 @@ def train_model(
     test_loader = DataLoader(test_set, shuffle=False, drop_last=False, **loader_args)
 
 
-    logging.info(f'''Starting training (Twin U-Net activity classifier):
+    logging.info(f'''Starting training (Paired Activity Classifier):
         Fold:            {fold_idx}/{kfold_k-1}
         Epochs:          {epochs}
         Batch size:      {batch_size}
@@ -97,8 +97,7 @@ def train_model(
     ''')
 
     # 5) Optimiser / Scheduler / Loss
-    optimiser = optim.RMSprop(model.parameters(), lr=learning_rate,
-                              weight_decay=weight_decay, momentum=momentum, foreach=True)
+    optimiser = optim.RMSprop(model.parameters(), lr=learning_rate, weight_decay=weight_decay, momentum=momentum)
     scheduler = optim.lr_scheduler.ReduceLROnPlateau(optimiser, mode='max', factor = 0.5, patience=5) # maximise accuracy
     grad_scaler = torch.amp.GradScaler(enabled=amp) # amp scaler
 
@@ -130,7 +129,7 @@ def train_model(
         'fold_idx': fold_idx,
         'seed': seed,
         'kfold_k': kfold_k,
-        'split': {'test_size': 0.2},
+        'split': {'test_size': 0.15},
         'sizes': {
             'train': len(train_set),
             'val': len(val_set),
@@ -274,7 +273,7 @@ def train_model(
         test_metrics, _ = evaluate(model, test_loader, device, amp=amp)
 
         logging.info(
-            'Fold %d test; acc %.4f | balanced acc %.4f | AUROC %.4f | recall %.4f | precision %.4f | f1 %.4f',
+            'Fold %d test; acc %.4f | balanced acc %.4f | AUROC %.4f | recall %.4f | precision %.4f | specificity %.4f | f1 %.4f',
             fold_idx,
             # return nan if key doesn't exist
             test_metrics.get('accuracy', float('nan')),
@@ -286,13 +285,14 @@ def train_model(
             test_metrics.get('f1', float('nan'))
         )
 
+
         # save test metrics to fold dir
         with (fold_dir / 'test_metrics.json').open('w') as f:
             json.dump(
                 {
-                    'fold_idx': fold_idx,
-                    'best_epoch': best_epoch,
-                    'best_val_balanced_acc': best_val,
+                    f'fold_idx :{fold_idx} | '
+                    f'best_epoch': best_epoch,
+                    'best_val_balanced_acc': float(best_val),
                     'test_metrics': test_metrics
                 },
                 f, indent=2
@@ -308,7 +308,7 @@ def train_model(
 
 def get_args():
     """CLI args"""
-    parser = argparse.ArgumentParser(description='Train Twin U-Net to classify lesion activity from lesion-control HSI pairs')
+    parser = argparse.ArgumentParser(description='Train Paired Activity Classifer to classify lesion activity from lesion-control HSI pairs')
     parser.add_argument('--epochs', '-e', type=int, default=5, help='Number of epochs')
     parser.add_argument('--batch-size', '-b', dest='batch_size', type=int, default=1, help='Batch size')
 
@@ -362,7 +362,7 @@ if __name__ == '__main__':
         logging.info(f'---------- Starting fold {fold_idx}/{args.kfold_k - 1} ----------')
 
         # new model per fold
-        model = TwinUNetClassifier(n_channels=args.in_channels, n_classes=args.classes, bilinear=False)
+        model = PAClassifier(n_channels=args.in_channels, n_classes=args.classes, bilinear=False)
         # expose attributes for familiar logging lines
         model.n_channels = args.in_channels
         model.n_classes = args.classes

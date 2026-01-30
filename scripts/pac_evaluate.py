@@ -11,13 +11,13 @@ from torch.utils.data import DataLoader
 from sklearn.metrics import accuracy_score, balanced_accuracy_score, recall_score, precision_score, f1_score, confusion_matrix, roc_auc_score
 import numpy as np
 
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 # import dataset + model
 from src.data.imagine_export_pairs import ImagineExportPairs
-from src.models.twin_unet.twin_unet_model import TwinUNetClassifier
+from src.models.pac_model import PAClassifier
 
 @torch.inference_mode()
 def evaluate(model, loader, device, amp=False):
@@ -84,20 +84,20 @@ def evaluate(model, loader, device, amp=False):
         specificity = 0.0
 
     # area under roc, only if both classes exist
-    auroc = np.nan
-    if n and (np.unique(y_true).size == 2):
-        auroc = roc_auc_score(y_true, y_score)
+    auroc = None
+    if n > 0 and (np.unique(y_true).size == 2):
+        auroc = float(roc_auc_score(y_true, y_score))
 
     metrics = {
-        "accuracy" : accuracy,
-        "balanced_acc": balanced_acc,
+        "accuracy" : float(accuracy),
+        "balanced_acc": float(balanced_acc),
         "auroc": auroc,
-        "tp": tp, "tn": tn, "fp": fp, "fn": fn,
-        "recall": recall,
-        "precision": precision,
-        "specificity": specificity,
-        "f1" : f1,
-        "n": n
+        "tp": int(tp), "tn": int(tn), "fp": int(fp), "fn": int(fn),
+        "recall": float(recall),
+        "precision": float(precision),
+        "specificity": float(specificity),
+        "f1" : float(f1),
+        "n": int(n)
     }
 
     return metrics, rows
@@ -113,7 +113,7 @@ def write_csv(rows, out_csv):
 
 def main():
     """CLI to evaluate a saved checkpoint on the test split."""
-    p = argparse.ArgumentParser(description='Evaluate Twin U-Net checkpoint on test split')
+    p = argparse.ArgumentParser(description='Evaluate PSE Classifier checkpoint on test split')
     p.add_argument('--ckpt', type=str, required=True, help='Path to .pth/.pt state_dict')
     p.add_argument('--dir-export', type=str, required=True, help='Folder with *_cube.dat + CSV')
     p.add_argument('--csv-name', type=str, default='morphea_image_metadata_anon.csv')
@@ -129,7 +129,7 @@ def main():
     p.add_argument('--seed', type=int, default=2025, help='Seed for deterministic fold split')
     p.add_argument('--subset', choices=['val', 'test'], default='test', help='Which split to evaluate')
 
-    p.add_argument('--out-dir', type=str, default='outputs/preds/twin_unet', help='Directory to save predictions CSV')
+    p.add_argument('--out-dir', type=str, default='outputs/preds', help='Directory to save predictions CSV')
     p.add_argument("--out-name", type=str, default=None, help='Optional custom CSV filename (default: predictions_<subset>.csv)')
     args = p.parse_args()
 
@@ -143,7 +143,7 @@ def main():
     device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
     logging.info(f"Using device: {device}")
 
-    model = TwinUNetClassifier(n_channels=args.in_channels, n_classes=args.classes, bilinear=False).to(device)
+    model = PAClassifier(n_channels=args.in_channels, n_classes=args.classes, bilinear=False).to(device)
 
     # load checkpoint, accept raw stat_dict or dict with 'model'
     state = torch.load(args.ckpt, map_location=device)

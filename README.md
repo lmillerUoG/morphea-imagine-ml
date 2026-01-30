@@ -17,7 +17,7 @@ A conventional U-Net segmentation model is included only as an initial architect
 
 Hyperspectral imaging provides detailed spectral reflectance information across **204 wavelength bands** which allows analysis of subtle tissue differences that are not visible in standard RGB imaging. For the classification task, each morphea lesion is paired with a matched healthy region to allow the model to learn relative spectral differences between diseased and healthy tissue.
 
-The project began by replicating a working U-Net segmentation baseline model from an open-source implementation ([milesial/Pytorch-UNet](https://github.com/milesial/Pytorch-UNet)). Building on this foundation, the project introduces a **Paired Encoder Classifier** that:
+The project began by replicating a working U-Net segmentation baseline model from an open-source implementation ([milesial/Pytorch-UNet](https://github.com/milesial/Pytorch-UNet)). Building on this foundation, the project introduces a **Paired Activity Classifier** that:
 - operates on paired lesion-control hyperspectral cubes.
 - uses shared encoder weights.
 - performs late feature fusion.
@@ -34,8 +34,8 @@ The baseline model is a **U-Net** architecture *(Ronneberger et al., 2015)*, con
 
 ---
 
-## Paired Encoder Classifier Architecture
-The paired encoder classifier is the core model of this project designed for binary classification.
+## Paired Activity Classifier Architecture
+The paired Activity classifier is the core model of this project designed for binary classification.
 
 The Twin U-Net extends the standard U-Net design to enable paired-input learning for lesion activity classification.
 
@@ -190,7 +190,7 @@ pip install -r requirements.txt
 
 ### 4. Dataset Setup
 
-The Paired Encoder Classifier operates on pre-exported hyperspectral lesion-control cube pairs in ENVI format (.dat/.hdr).
+The Paired Activity Classifier operates on pre-exported hyperspectral lesion-control cube pairs in ENVI format (.dat/.hdr).
 These cubes are generated during a processing stage using dermatologist provided mask to extract lesion and control regions. Preprocessing scripts are not run as part of model training.
 
 ---

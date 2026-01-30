@@ -1,6 +1,6 @@
 data:
   root: "C:/Users/LiamMiller/imagine/export_miller"
-  csv:  "morphea_image_metadata_anon.csv"
+  csv:  "morphea_image_metadata.csv"
 model:
   in_channels: 204
   num_classes: 2
