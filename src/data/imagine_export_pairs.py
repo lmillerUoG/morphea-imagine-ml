@@ -235,16 +235,10 @@ class ImagineExportPairs(Dataset):
         # resolve full paths to .dat cubes
         dat_m = self.root / f"{uid_m}_cube.dat"
         dat_c = self.root / f"{uid_c}_cube.dat"
-        if not dat_m.exists():
-            raise FileNotFoundError(f"Missing lesion cube: {dat_m}")
-        if not dat_c.exists():
-            raise FileNotFoundError(f"Missing control cube: {dat_c}")
         
         # load both cubes -> change to channel first for PyTorch
-        xm = self._load_cube(dat_m) # (H,W,C)
-        xc = self._load_cube(dat_c) # (H,W,C)
-        xm = self._to_chw(xm)       # (C,H,w)
-        xc = self._to_chw(xc)       # (C,H,W)
+        xm = self._load_cube_chw(dat_m) # (C,H,W)
+        xc = self._load_cube_chw(dat_c) # (C,H,W)
 
         # convert to torch tensors
         xmt = torch.from_numpy(xm)
@@ -262,27 +256,22 @@ class ImagineExportPairs(Dataset):
             "pair_id": uid_m
         }
         return sample
-
+    
     @staticmethod
-    def _load_cube(path) -> np.ndarray:
+    def _load_cube_chw(path):
         """
         read ENVI BIL float 32 cube written by exporter
-        returns array as (H,W,C) float32
+        returns array as (C,H,W) float32 for PyTorch
         """
         raw = np.fromfile(path, dtype=np.float32)
         try:
-            bil = raw.reshape(H, C, W)      # (lines, bands, samples)
+            bil = raw.reshape(H, C, W)
         except ValueError as e:
             raise ValueError(
-                f"Unexpected file size for {path}. Expected {H*C*W}, got {raw.size}."
+                f'Unexpected file size for {path}. Expected {H*C*W}, got {raw.size}.'
             ) from e
-        hwc = np.transpose(bil, (0, 2, 1))  # -> (H, W, C)
-        return hwc.astype(np.float32, copy=False)
-    
-    @staticmethod
-    def _to_chw(hwc):
-        """Convert (H,W,C) to (C,H,W) float32 for PyTorch"""
-        chw = np.transpose(hwc, (2,0,1)).astype(np.float32, copy=False)
-        if chw.shape[0] != C:
-            raise ValueError(f"Expected {C} bands, got {chw.shape[0]}")
+        
+        chw = np.transpose(bil, (1, 0, 2))  # (C, H, W)
+        chw = np.ascontiguousarray(chw)     # ensures contigous layout
+
         return chw

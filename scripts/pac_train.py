@@ -23,7 +23,7 @@ if str(PROJECT_ROOT) not in sys.path:
 from src.data.imagine_export_pairs import ImagineExportPairs
 from src.models.pac_model import PAClassifier
 from scripts.pac_evaluate import evaluate
-from src.data.paired_transforms import PairedRandomFlipRotate
+from src.data.paired_transforms import PairedRandomFlipRotate, PairedCompose, PairedROICropResize
 
 # metrics logging
 METRICS_FIELDS = [
@@ -65,7 +65,9 @@ def train_model(
 ):
     """Main training loop, on one k-fold split"""
     # 1) set transforms for augmentation
-    train_transform = PairedRandomFlipRotate()
+    train_transform = PairedCompose([PairedRandomFlipRotate(), PairedROICropResize(out_size=384, margin=0.05)])
+    eval_transform = PairedROICropResize(out_size=384, margin=0.05)
+
 
     # 2) Build train/val/test datasets from anonymised export
     # build splits once using base (role is irrelevant here, just used to trigger split logic)
@@ -73,16 +75,15 @@ def train_model(
     #training dataset for this fold (uses precomputed train pairs and augmentation)
     train_set = ImagineExportPairs(root=export_root, csv_name=csv_name, role='train', kfold_k=kfold_k, fold_idx=fold_idx, seed=seed, transform=train_transform, pairs=base.train_pairs)
     # val dataset for this fold (no augmentation)
-    val_set = ImagineExportPairs(root=export_root, csv_name=csv_name, role='val', kfold_k=kfold_k, fold_idx=fold_idx, seed=seed, transform=None, pairs=base.val_pairs)
+    val_set = ImagineExportPairs(root=export_root, csv_name=csv_name, role='val', kfold_k=kfold_k, fold_idx=fold_idx, seed=seed, transform=eval_transform, pairs=base.val_pairs)
     # test dataset (held out once, evaluated on best epoch of each fold)
-    test_set = ImagineExportPairs(root=export_root, csv_name=csv_name, role='test', kfold_k=kfold_k, fold_idx=fold_idx, seed=seed, transform=None, pairs=base.test_pairs)
+    test_set = ImagineExportPairs(root=export_root, csv_name=csv_name, role='test', kfold_k=kfold_k, fold_idx=fold_idx, seed=seed, transform=eval_transform, pairs=base.test_pairs)
 
     # 3) Dataloaders
-    loader_args = dict(batch_size=batch_size, num_workers=0, pin_memory=False)  # opt: increase num_workers, set pin_memory=True for GPU
+    loader_args = dict(batch_size=batch_size, num_workers=2 if (device.type == "cuda") else 0, pin_memory=(device.type == "cuda")) 
     train_loader = DataLoader(train_set, shuffle=True, **loader_args) # shuffle for training data
     val_loader = DataLoader(val_set, shuffle=False, drop_last=False, **loader_args)
     test_loader = DataLoader(test_set, shuffle=False, drop_last=False, **loader_args)
-
 
     logging.info(f'''Starting training (Paired Activity Classifier):
         Fold:            {fold_idx}/{kfold_k-1}
@@ -160,10 +161,11 @@ def train_model(
                 xc = batch['xc']   # control cube (B, 204, 512, 512)
                 y = batch['label']  # activity label (0/1)
 
-                # move tensors to device and set dtype (opt: for xm/xc, set memory_format=torch.channel_last for GPU)
-                xm = xm.to(device=device, dtype=torch.float32)
-                xc = xc.to(device=device, dtype=torch.float32)
-                y =  y.to(device=device, dtype=torch.long)
+                # move tensors to device and set dtype, non_blocking allows cpu to gpu transfers to happen asynchronously
+                # (opt: for xm/xc, set memory_format=torch.channel_last for GPU)
+                xm = xm.to(device=device, dtype=torch.float32, non_blocking=True)
+                xc = xc.to(device=device, dtype=torch.float32, non_blocking=True)
+                y =  y.to(device=device, dtype=torch.long, non_blocking=True)
 
                 # forward pass with optional amp
                 with torch.autocast(device_type=(device.type if device.type != 'mps' else 'cpu'), enabled=amp):
@@ -182,7 +184,6 @@ def train_model(
                 preds = logits.detach().argmax(dim=1)
                 acc = (preds == y).float().mean().item()
 
-                # bookkeeping
                 bs = y.size(0)
                 epoch_loss += loss.item() * bs
                 epoch_acc += acc * bs
@@ -284,7 +285,6 @@ def train_model(
             test_metrics.get('specificity', float('nan')),
             test_metrics.get('f1', float('nan'))
         )
-
 
         # save test metrics to fold dir
         with (fold_dir / 'test_metrics.json').open('w') as f:

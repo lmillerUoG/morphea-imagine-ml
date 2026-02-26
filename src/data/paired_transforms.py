@@ -1,6 +1,181 @@
 """Paired geometric data augementation for hyperspectral lesion-control pairs."""
 
+import logging
+
 import torch
+import torch.nn.functional as F
+
+class PairedCompose:
+    """Compose paired transforms"""
+    def __init__(self, transforms):
+        self.transforms = list(transforms)
+
+    def __call__(self, xm, xc):
+        for t in self.transforms:
+            xm, xc = t(xm, xc)
+
+        return xm, xc
+
+class PairedROICropResize:
+    """
+    Crop each image to its own square ROI
+    Apply same pair scaling decision to both based on max side
+    Center on an out_size x out_size canvas
+    """
+    def __init__(self, out_size=384, margin=0.05, max_up=2.0):
+        self.out_size = out_size
+        self.margin = margin
+        self.max_up = max_up
+    
+    def __call__(self, xm, xc):
+        # compute each ROI box + side
+        box_m = self._roi_square_box(xm)
+        box_c = self._roi_square_box(xc)
+
+        side_m = box_m[2] if box_m is not None else 0
+        side_c = box_c[2] if box_c is not None else 0
+
+        # pair decision, use larger ROI, clamped to at least 1 to avoid zero div
+        side_pair = max(max(side_m, side_c), 1)
+
+        # crop both independently
+        xm_crop, mask_m = self._crop_from_box(xm, box_m)
+        xc_crop, mask_c = self._crop_from_box(xc, box_c)
+
+        # apply same scale policy to both
+        xm_out = self._scale_crop(xm_crop, mask_m, side_pair)
+        xc_out = self._scale_crop(xc_crop, mask_c, side_pair)
+
+        return xm_out, xc_out
+    
+    def _roi_square_box(self, x):
+        """Return (y0, x0, side) for square ROI"""
+        C, H, W = x.shape
+        # find ROI mask from non-zero pixels
+        mask = (x.abs().sum(dim=0) > 0.0)
+
+        if not torch.any(mask):
+            logging.warning('No ROI mask present')
+            return None
+        
+        # compute bounding box from mask
+        ys, xs = torch.where(mask)
+
+        # height
+        y0 = int(ys.min().item())
+        y1 = int(ys.max().item()) + 1
+        roi_h = y1 - y0
+
+        # width
+        x0 = int(xs.min().item())
+        x1 = int(xs.max().item()) + 1
+        roi_w = x1 - x0
+
+        # expand box by margin for safety 
+        pad_y = int(round(roi_h * self.margin))
+        pad_x = int(round(roi_w * self.margin))
+
+        # clamp
+        y0 = max(0, y0 - pad_y)
+        y1 = min(H, y1 + pad_y)
+        x0 = max(0, x0 - pad_x)
+        x1 = min(W, x1 + pad_x)
+        
+        # ensure crop region is square
+        side = max(y1 - y0, x1 - x0)
+        cy = (y0 + y1)/2.0
+        cx = (x0 + x1)/2.0
+
+        # build square around centre
+        y0 = int(round(cy - side/2.0))
+        x0 = int(round(cx - side/2.0))
+        y1 = y0 + side
+        x1 = x0 + side
+
+        # shift square window in bounds
+        if y0 < 0:  # top above 0, shift down
+            y1 -= y0
+            y0 = 0 
+
+        if y1 > H:  # bottom below H, shift up
+            shift = y1 - H
+            y0 = max(0, y0 - shift)
+            y1 = H
+
+        if x0 < 0:  # left side beyond 0, shift right
+            x1 -= x0
+            x0 = 0
+
+        if x1 > W: # right side beyond W, shift left
+            shift = x1 - W
+            x0 = max(0, x0 - shift)
+            x1 = W
+
+        side = min(y1 - y0, x1 - x0)
+        if side <= 0:
+            return None
+        
+        return int(y0), int(x0), int(side)
+
+
+    def _crop_from_box(self, x, box):
+        """Crop x to box, also returns cropped mask"""
+        C, H, W = x.shape
+        if box is None:
+            x_zeros = x.new_zeros((C, 1, 1))
+            m_zeros = x.new_zeros((1, 1, 1))
+            return x_zeros, m_zeros
+        
+        y0, x0, side = box
+        x_crop = x[:, y0:y0+side, x0:x0+side]
+
+        mask = (x.abs().sum(dim=0) > 0.0)
+        m_crop = mask[y0:y0+side, x0:x0+side].float().unsqueeze(0)  # (1,side,side)
+
+        return x_crop, m_crop
+
+    def _scale_crop(self, x_crop, mask_crop, side_pair):
+        """Apply paired scaling decision, returns centered (C,out,out) with background zeros"""
+        C, H, W = x_crop.shape
+        T = self.out_size
+
+        # paste into side_pair x side_pair, both become same size
+        x_sp = x_crop.new_zeros((C, side_pair, side_pair))
+        mask_sp = x_crop.new_zeros((1, side_pair, side_pair))
+
+        yy = (side_pair - H) // 2
+        xx = (side_pair - W) // 2
+        x_sp[:, yy:yy+H, xx:xx+W] = x_crop
+        mask_sp[:, yy:yy+H, xx:xx+W] = mask_crop
+
+        if side_pair == T:
+            return x_sp * mask_sp
+
+        if side_pair > T:
+            # shrink to T (avoiding aliasing)
+            x_rs = F.interpolate(x_sp.unsqueeze(0), size=(T, T), mode='area').squeeze(0)
+            mask_rs = F.interpolate(mask_sp.unsqueeze(0), size=(T, T), mode='nearest').squeeze(0).clamp(0, 1)
+            x_rs = x_rs * mask_rs   # removes any halo non-zeros
+            return x_rs
+        
+        # scale up, clamp by using side_pair
+        scale = T / float(side_pair)
+        if scale <= self.max_up:
+            x_rs = F.interpolate(x_sp.unsqueeze(0), size=(T, T), mode='nearest').squeeze(0)
+            mask_rs = F.interpolate(mask_sp.unsqueeze(0), size=(T, T), mode='nearest').squeeze(0).clamp(0, 1)
+            x_rs = x_rs * mask_rs
+            return x_rs
+        
+        # too much upscaling, just paste crop onto black canvas
+        x_out = x_crop.new_zeros((C, T, T))
+        mask_out = x_crop.new_zeros((1, T, T))
+        # find center
+        yy2 = (T - side_pair)//2
+        xx2 = (T - side_pair)//2
+        x_out[:, yy2:yy2+side_pair, xx2:xx2+side_pair] = x_sp
+        mask_out[:, yy2:yy2+side_pair, xx2:xx2+side_pair] = mask_sp
+        return x_out * mask_out
+
 
 class PairedRandomFlipRotate:
     """
