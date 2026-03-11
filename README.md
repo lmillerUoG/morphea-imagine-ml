@@ -10,7 +10,7 @@
 
 ## Project Overview
 
-This repository contains the code and experiments for my EE5115 Masters Project, which investigates deep learning-based classification of morphea lesion activity using hyperspectal imaging (HSI).
+This repository contains the code and experiments for my EE5115 Masters Project, which investigates deep learning-based classification of morphea lesion activity using hyperspectral imaging (HSI).
 The primary task of this project is binary classification:
 - **Active vs inactive morphea lesions**, using paired hyperspectral lesion control data.
 A conventional U-Net segmentation model is included only as an initial architectural and downsampling baseline, replicated to validate preprocessing, optimisation and training stability. Segmentation is not the focus of this work and the baseline model will be removed eventually.
@@ -27,7 +27,7 @@ The project began by replicating a working U-Net segmentation baseline model fro
 
 ## Baseline Architecture (Segmentation - Reference Only)
 
-The baseline model is a **U-Net** architecture *(Ronneberger et al., 2015)*, consisting of:
+The baseline model was a **U-Net** architecture *(Ronneberger et al., 2015)*, consisting of:
 - **Encoder (Downsampling path)**: series of convolutional and pooling layers that capture semantic features
 - **Decoder (Upsampling path)**: mirror structure with skip connections that restore spatial detail
 - **Output layer**: 1x1 convolution that outputs a per-pixel class probability map
@@ -35,45 +35,65 @@ The baseline model is a **U-Net** architecture *(Ronneberger et al., 2015)*, con
 ---
 
 ## Paired Activity Classifier Architecture
-The paired Activity classifier is the core model of this project designed for binary classification.
-
-The Twin U-Net extends the standard U-Net design to enable paired-input learning for lesion activity classification.
+The Paired Activity Classifier (PAC) is the core model of this project designed for binary classification of morphea lesion activity using paired hyperspectral inputs.
 
 **Forward Pass**:
 ### Input Structure
-Each sample consists of a paired hyperspectral input:
-- Lesion cube: morphea region
-- Control cube: matched healthy skin region
-Both inputs have shape: *(B, C, H, W)*    where C = 204 spectral bands
+Each training sample consists of a **paired hyperspectral input**:
+- **Lesion cube**: morphea lesion region
+- **Control cube**: matched healthy skin region
 
-### Shared Encoder (Downsampling)
-Both lesion and control inputs are passed through the **same encoder network with shared weights**.
-This encoder is structurally inspired by U-Net's contracting path but **changes at the bottleneck**.
+Using lesion-control pairs allows the model to focus on **relavtive spectral differences** between diseased and healthy tissue rather than absolute spectral values.
+
+Each cube is represented as a tensor:
+```
+(B, C, H, W)
+```
+where:
+- **B** = batch size
+- **C = 204 spectral bands**
+- **H, W** = spatial dimensions
+
+### Shared Encoder
+Lesion and control cubes are processed using **two branches of the same encoder network with shared weights**.
+The encoder is inspired by the U-Net contracting path but redesigned to better handle hyperspectral data.
 
 Each encoder stage consists of:
-- Two 3x3 convolutions
-- Group Normalisation
-- ReLU activation
-- Maxpooling for spatial downsampling
+- **1x1 convolution** for spectral channel mixing
+- **3x3 convolution** for spatial feature extraction
+- **Group Normalisation**
+- **ReLU activation**
+- **Maxpool2d downsampling**
 
-### Late Feature Fusion
-Feature fusion is used only at the bottleneck, where spatial resolution is lowest and semantic abstraction is highest.
-Fusion is performed via: *fd = |fm - fc|*
-The absoulte difference models how lesion features differ from healthy tissue.
+An additional **spectral stem layer (1x1 conv)** first reduces dimensionality of the 204 spectral bands.
 
-A 1x1 convolution is then applied to mix channels while preseving spatial structure.
+### Feature Fusion
+After encoding, the final feature maps from both branches are converted to feature vectors using **masked spatial pooling**.
+Masked pooling averages only **non-background pixels**, ensuring padded or empty regions do not influence the representation.
+
+For each pair three vectors are computed:
+- **vm**: lesion feature vector
+- **vc**: control feature vector
+- **vd = |vm - vc|**: absolute difference vector
+
+These vectors are concatenated to produce a joint representation:
+
+v_cat = [vm, vc, |vm - vc|]
 
 ### Classification Head
-The fused represtation is converted into global prediction using:
-- Adaptive global average pooling
-- Flattening
-- Fully connected layer
-  
-This produces logits for:
-- Class 0: inactive morphea
-- Class 1: active morphea
+The fused feature vector is passed through a small **multi-layer perceptron (MLP)** classifier:
 
-There is no decoder (upsampling path) or pixel-wise output.
+1. Fully connected layer
+2. ReLU activation
+3. Dropout regularisation
+4. Final linear layer producing logits for two classes
+
+- **Class 0**: inactive morphea
+- **Class 1**: active morphea
+
+
+Unlike U-Net segmentation models, PAC **does not contain a decoder or pixel-wise output**.
+The model performs **global classification of the lesion-control pair**.
 
 ---
 
@@ -81,20 +101,22 @@ There is no decoder (upsampling path) or pixel-wise output.
 The model is trained using **weighted cross-entropy loss** to account for class imbalance.
 Training steps:
 1. Paired forward pass through shared encoder
-2. Bottlneck fusion using absolute difference
-3. Global pooling and classification
-4. Loss computation
-5. Backpropagation through:
+2. Masked spatial pooling of encoded lesion and control features
+3. Feature fusion using concatenation of lesion, control and difference vectors
+4. Classification using an MLP head
+5. Loss computation
+6. Backpropagation through:
    - classification head
    - fusion layer
    - shared encoder
-6. Gradient clipping for stability
-7. Optimiser update
+7. Gradient clipping for stability
+8. Optimiser update
 
 Optimiser details:
-- RMSProp optimiser with momentum
+- **AdamW optimiser**
 - Weight decay regularisation
-- Learning rate scheduling driven by **balanced accuracy**
+- **ReduceLROnPlateau scheduler** monitoring validation AUROC
+  - (fallback to balanced accuracy if AUROC is undefined)
 
 ---
 
@@ -106,63 +128,32 @@ morphea-imaging-ml/
 |   requirements.txt
 |
 +---checkpoints
-|   +---unet
-|   |   \---checkpoints
-|   |
-|   \---twin_unet
 |
-+---configs
++---configs/
 |       twin_unet.yaml
 |
-+---data
-|   +---imgs
-|   |       .gitkeep
-|   |
-|   \---masks
-|           .gitkeep
++---outputs/
+|   +---preds
+|   +---runs
+|   \---visuals
+|     
++---scripts/
+|   |---pac_train.py
+|   |---pac_evaluate.py
+|   \---utils/
+|           debug_viz.py
 |
-+---notebooks
-+---outputs
-|   +---logs
-|   |   \---unet
-|   |   
++---src/
 |   |
-|   \---preds
-|       \---unet
-|           \---masks
-+---scripts
-|   |
-|   +---baseline_unet
-|   |       train_unet.py
-|   |       evaluate_unet.py
-|   |       predict_unet.py
-|   |
-|   \---twin_unet
-|           train_twin_unet.py
-|           evaluate_twin_unet.py
-|
-+---src
-|   |
-|   +---data
-|   |       baseline_dataloading.py
+|   +---data/
 |   |       imagine_export_pairs.py
 |   |       paired_transforms.py
 |   |
-|   +---models
-|   |   |
-|   |   +---baseline_unet
-|   |   |       unet_model.py
-|   |   |       unet_parts.py
-|   |   |
-|   |   \---twin_unet
-|   |           twin_unet_model.py
-|   |           twin_unet_parts.py
-|   |
-|   \---utils
-|           metrics_unet.py
-|           visualise.py
+|   +---models/
+|           pac_model.py
+|           pac_parts.py
 |
-\---third_party
+\---third_party/
         milesial-UNet-LICENSE.txt
 ```
 
@@ -191,15 +182,15 @@ pip install -r requirements.txt
 ### 4. Dataset Setup
 
 The Paired Activity Classifier operates on pre-exported hyperspectral lesion-control cube pairs in ENVI format (.dat/.hdr).
-These cubes are generated during a processing stage using dermatologist provided mask to extract lesion and control regions. Preprocessing scripts are not run as part of model training.
+These cubes are generated during a processing stage using dermatologist provided mask to extract lesion and control regions. During training, paired preprocessing automatically crops lesion and control regions to their non-zero regions of interest (ROI) and rescales them to a consistent spatial resolution.
 
 ---
 
 ## Training the Model
 
-To train the Twin U-Net model for morphea activity classification (active vs inactive) using paired hyperspectral lesion–control data:
+To train the Paired Activity Classifier for morphea activity classification:
 ```bash
-python scripts/twin_unet/train_twin_unet.py \
+python scripts/pac_train.py \
     --epochs 20 \
     --batch-size 1 \
     --learning-rate 1e-4 \
@@ -208,7 +199,6 @@ python scripts/twin_unet/train_twin_unet.py \
     --dir-export data/export_miller \
     --csv-name morphea_image_metadata_anon.csv \
     --kfold-k 5 \
-    --kfold-idx 0 \
     --seed 2025
 ```
 
@@ -222,13 +212,12 @@ Arguments
 - `--csv-name`: Metadata CSV linking lesion and control cubes with activity labels
 - `--amp`: Enable mixed precision (recommended for GPU)
 - `--kfold-k`: Number of folds used for cross-validation
-- `--fold-idx`: Index of the fold used for validation *(0 ... kfold-k - 1)*
 - `--seed:`Random seed for deterministic fold splitting
 
-During training, the model learns a **shared-weight encoder** for lesion and control cubes, performs **late feature fusion via absolute difference**, and applies a **top-k spatial pooling classification head**.
+During training, the model learns a **shared-weight encoder** for lesion and control cubes, performs **vector feature fusion using lesion, control and absolute difference representations**, followed by a **small MLP classification head**.
 Model checkpoints are saved after each epoch to:
 ```bash
-checkpoints/twin_unet/fold_<fold-idx>/
+outputs/runs/<run_id>/fold_<idx>/checkpoints/
 ```
 
 ---
@@ -238,6 +227,7 @@ checkpoints/twin_unet/fold_<fold-idx>/
 Model performance is evaluated using classification metrics, computed on the validation or test split:
 - Accuracy
 - Balanced Accuracy
+- AUROC
 - Recall (Sensitivity)
 - Precision
 - Specificity
@@ -246,8 +236,8 @@ Model performance is evaluated using classification metrics, computed on the val
 - 
 Evaluation is performed using:
 ```bash
-python scripts/twin_unet/evaluate_twin_unet.py \
-    --ckpt checkpoints/twin_unet/checkpoint_epoch10.pth \
+python scripts/pac_evaluate.py \
+    --ckpt outputs/runs/<run_id>/fold_<fold-idx>/checkpoints/best.pth \
     --dir-export data/export_miller \
     --csv-name morphea_image_metadata_anon.csv \
     --in-channels 204 \
@@ -260,7 +250,7 @@ Metrics are reported to the console and are designed to account for **class imba
 **Output**:
 Predictions are written to:
 ```bash
-outputs/preds/twin_unet/predictions_<fold-idx>_predictions_val.csv
+outputs/preds/fold_<fold-idx>_predictions_val.csv
 ```
 Each row corresponds to one lesion–control pair and contains:
 - **pair_id**: Anonymised lesion identifier
@@ -283,12 +273,6 @@ Core libraries:
 
 
 ---
-
-## Future Work
-- Scale images in setup
-- Scale variation for augmentation
-- Reintroduce a separate test set
-- Output visuals for monitoring
 
 ## License and Attribution
 

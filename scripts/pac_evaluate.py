@@ -21,7 +21,7 @@ from src.models.pac_model import PAClassifier
 
 @torch.inference_mode()
 def evaluate(model, loader, device, amp=False):
-    """Return classification accuracy on a given DataLoader"""
+    """Evaluate model on a DataLoader and return classification metrics"""
     model.eval()
 
     rows = []
@@ -30,11 +30,14 @@ def evaluate(model, loader, device, amp=False):
         xm = batch['xm'].to(device, dtype=torch.float32)   # morphea cube
         xc = batch['xc'].to(device, dtype=torch.float32)   # control cube
         y = batch['label'].to(device, dtype=torch.long)     # activity label
+
+        mm = batch.get('mask_m').to(device, dtype=torch.float32)
+        mc = batch.get('mask_c').to(device, dtype=torch.float32)
         pair_ids = batch['pair_id']
 
         # mixed precision inference
         with torch.autocast(device_type=(device.type if device.type != 'mps' else 'cpu'), enabled=amp):
-            logits = model(xm, xc)           # forward pass (B, 2)
+            logits = model(xm, xc, mm, mc)           # forward pass (B, 2)
 
         probs = F.softmax(logits, dim=1)     # probability of classes (B, 2)
         preds = probs.argmax(dim=1)          # predicted class (B,)
@@ -52,19 +55,21 @@ def evaluate(model, loader, device, amp=False):
                 "pred_class": int(yp.item()),
             })
 
-    # build arrays for sklearn
-    # integer class labels
-    y_true = np.array([r['y_true'] for r in rows], dtype=np.int64)
-    y_pred = np.array([r['pred_class'] for r in rows], dtype=np.int64)
+    # build arrays from per-sample rows
+    y_true = np.array([r['y_true'] for r in rows], dtype=np.int64)  # ground truth class
+    y_pred = np.array([r['pred_class'] for r in rows], dtype=np.int64)  # predicted class label
     # continuous scores
     y_score = np.array([r['prob_class1'] for r in rows], dtype=np.float32)
 
-    # number of samples evaluated, used to avoid computing on empty arrays
+    # number of samples evaluated
     n = int(y_true.size)
 
-    # confusion matrix
-    cm = confusion_matrix(y_true, y_pred, labels=[0, 1]) if n else np.zeros((2,2), dtype=int)
-    # if fold contains only one class, sklearn may return a non 2x2 matrix
+    # confusion matrix for binary classes [0,1]
+    if n:
+        cm = confusion_matrix(y_true, y_pred, labels=[0,1])
+    else:
+        cm = np.zeros((2, 2), dtype=int)
+
     if cm.size == 4:
         tn, fp, fn, tp = cm.ravel()
     else:
@@ -84,20 +89,20 @@ def evaluate(model, loader, device, amp=False):
         specificity = 0.0
 
     # area under roc, only if both classes exist
-    auroc = None
+    auroc = float('nan')
     if n > 0 and (np.unique(y_true).size == 2):
         auroc = float(roc_auc_score(y_true, y_score))
 
     metrics = {
-        "accuracy" : float(accuracy),
-        "balanced_acc": float(balanced_acc),
-        "auroc": auroc,
-        "tp": int(tp), "tn": int(tn), "fp": int(fp), "fn": int(fn),
-        "recall": float(recall),
-        "precision": float(precision),
-        "specificity": float(specificity),
-        "f1" : float(f1),
-        "n": int(n)
+        'accuracy' : float(accuracy),
+        'balanced_acc': float(balanced_acc),
+        'auroc': float(auroc),
+        'tp': int(tp), 'tn': int(tn), 'fp': int(fp), 'fn': int(fn),
+        'recall': float(recall),
+        'precision': float(precision),
+        'specificity': float(specificity),
+        'f1' : float(f1),
+        'n': int(n)
     }
 
     return metrics, rows
@@ -106,7 +111,7 @@ def write_csv(rows, out_csv):
     out_csv.parent.mkdir(parents=True, exist_ok=True)
     with out_csv.open('w', newline='') as f:
         writer = csv.DictWriter(f, fieldnames=
-            ["pair_id", "y_true", "prob_class0", "prob_class1", "pred_class"]
+            ['pair_id', 'y_true', 'prob_class0', 'prob_class1', 'pred_class']
         )
         writer.writeheader()
         writer.writerows(rows)
@@ -137,15 +142,15 @@ def main():
 
     # build test set loader 
     dataset = ImagineExportPairs(root=args.dir_export, csv_name=args.csv_name, role=args.subset, kfold_k=args.kfold_k, fold_idx=args.fold_idx, seed=args.seed, transform=None)
-    loader = DataLoader(dataset, batch_size=args.batch_size, shuffle=False, num_workers=args.num_workers, pin_memory=False) # can set pin_memory=True for GPU
+    loader = DataLoader(dataset, batch_size=args.batch_size, shuffle=False, num_workers=args.num_workers, pin_memory=False) # pin memory can be enabled for faster GPU transfers
     
     # device & model
     device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
     logging.info(f"Using device: {device}")
 
-    model = PAClassifier(n_channels=args.in_channels, n_classes=args.classes, bilinear=False).to(device)
+    model = PAClassifier(n_channels=args.in_channels, n_classes=args.classes, base=32).to(device)
 
-    # load checkpoint, accept raw stat_dict or dict with 'model'
+    # load checkpoint, supports raw state_dict or dict containing 'model'
     state = torch.load(args.ckpt, map_location=device)
     if isinstance(state, dict) and 'model' in state:
         state_dict = state['model']

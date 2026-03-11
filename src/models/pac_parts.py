@@ -1,20 +1,17 @@
 """ Parts of the PAC model"""
-# fully connected layers defined in __init__ functions
-# forward function passes data into neural network
 
 import torch
 import torch.nn as nn
-import torch.nn.functional as F
 
 class DoubleConv(nn.Module):
     """
-    Two 3x3 convs each followed by BN + ReLU
-    in_channels -> out_channels (preserving H, W via padding=1)
+    1x1 conv followed by 3x3 conv, each with GroupNorm + ReLU
+    First conv mixes spectral channels, second adds spatial context
     """
     def __init__(self, in_channels, out_channels):
         super().__init__()
         self.double_conv = nn.Sequential(
-            nn.Conv2d(in_channels, out_channels, kernel_size=3, padding=1, bias=False),
+            nn.Conv2d(in_channels, out_channels, kernel_size=1, padding=0, bias=False),
             nn.GroupNorm(32, out_channels),
             nn.ReLU(inplace=True),
 
@@ -28,8 +25,8 @@ class DoubleConv(nn.Module):
     
 class Down(nn.Module):
     """
-    Downscaling with MaxPool(2) then DoubleConv
-    halves H and W, increases channels
+    Downscaling with MaxPool(2), then apply spectral-spatial conv refinement
+    Halves H and W, increasing channel width
     """
     def __init__(self, in_channels, out_channels):
         super().__init__()
@@ -43,30 +40,54 @@ class Down(nn.Module):
     
 class TwinFusion(nn.Module):
     """
-    Late fusion for twin features |fm - fc| followed by a 1x1 conv
+    Late fusion by masked average pooling over non-background pixels,
+    then concatenation of lesion, control and abs difference vectors
     """
-    def __init__(self, channels):
+    def __init__(self):
         super().__init__()
-        self.fusion_conv = nn.Conv2d(channels, channels, kernel_size=1)
+        self.gap = nn.AdaptiveAvgPool2d((1, 1))
 
-    def forward(self, fm, fc):
+    def pool(self, x):
+        return self.gap(x).flatten(1)   # (B, C)        
+    
+    def masked_pool(self, x, mask):
+        """Apply foreground mask before averaging"""
+
+        mask = (mask > 0.5).to(x.dtype)
+        x_masked = x * mask
+        numerator = x_masked.sum(dim=(2,3)) # (B, C)
+        denominator = mask.sum(dim=(2,3)).clamp(min=1e-6)   # (B, 1)
+
+        vector = numerator / denominator    # (B, C)
+        return vector
+
+    def forward(self, fm, fc, mm=None, mc=None):
+        if mm is None:
+            mm = (fm.abs().sum(dim=1, keepdim=True) > 0).float()
+        if mc is None:
+            mc = (fc.abs().sum(dim=1, keepdim=True) > 0).float()
+
         # fm, fc: (B, C, H', W') from the two encoders
-        fd = torch.abs(fm - fc)      # element-wise feature difference
-        fused = self.fusion_conv(fd) # channel mixing
-        return fused    
+        vm = self.masked_pool(fm, mm) # (B, C)
+        vc = self.masked_pool(fc, mc)
+        vd = torch.abs(vm - vc)
+        v_cat = torch.cat([vm, vc, vd], dim=1)  # (B, 3C)
+        return v_cat
     
 class TwinHead(nn.Module):
     """
-    Classification head: global average pooling -> linear -> logits
+    Classification head: small MLP -> logits
     """
-    def __init__(self, channels, num_classes):
+    def __init__(self, in_features, hidden_features, num_classes, dropout=0.1):
         super().__init__()
-        self.gap = nn.AdaptiveAvgPool2d(1)  # (B, C, 1, 1)
-        self.classifier = nn.Linear(channels, num_classes)
+        self.classifier = nn.Sequential(
+            nn.Linear(in_features, hidden_features),
+            nn.ReLU(inplace=True),
+            nn.Dropout(p=dropout),
+            nn.Linear(hidden_features, num_classes)
+        )
 
-    def forward(self, z):
-        # z: (B, C, H', W')
-        pooled = self.gap(z).flatten(1)     # (B, C)
-        logits = self.classifier(pooled)    # (B, num_classes)
+    def forward(self, v_cat):
+        logits = self.classifier(v_cat)    # (B, num_classes)
 
         return logits

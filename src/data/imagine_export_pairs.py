@@ -15,10 +15,16 @@ from IMAGINE_utils import LINES as H, SAMPLES as W, BANDS as C
 
 class ImagineExportPairs(Dataset):
     """ 
-    Dataset returning Morphea-Control hyperspectral pairs from a anonymised export 
+    Dataset returning morphea-control hyperspectral pairs from an anonymised export 
     Returns dict with: xm (lesion cube), xc (control cube), label (inactive/active), pair_id
     """
-    def __init__(self, root: str, csv_name: str, role: str = 'train', kfold_k: int = 5, fold_idx: int = 0, seed: int = 2025, transform: Optional[callable]=None, pairs: Optional[List[Tuple[str, str, int]]]=None):
+    def __init__(
+            self, root, 
+            csv_name, role = 'train', 
+            kfold_k = 5, fold_idx = 0, 
+            seed = 2025, transform=None, 
+            pairs: Optional[List[Tuple[str, str, int]]]=None
+            ):
         super().__init__()
 
         self.root = Path(root)
@@ -35,7 +41,7 @@ class ImagineExportPairs(Dataset):
         if kfold_k < 2:
             raise ValueError("kfold_k must be >= 2")
         if not (0 <= fold_idx < kfold_k):
-            raise ValueError("fold_idx must be in [0, 'kfold_k'-1]")
+            raise ValueError("fold_idx must be in [0, kfold_k - 1]")
         
         # if pairs are already computed, skip filtering and splitting
         if pairs is not None:
@@ -82,7 +88,7 @@ class ImagineExportPairs(Dataset):
                 return 1
             elif value == 'inactive':
                 return 0
-            return None # 'unsure' label
+            return None # unknown / unsupported label
         
         meta2['activity_label'] = meta2['Active'].apply(map_active)
 
@@ -196,13 +202,8 @@ class ImagineExportPairs(Dataset):
         else:
             raise RuntimeError(f"fold_idx {fold_idx} not produced by StratifiedKFold")
 
-        train_pairs = []
-        for pair_idx in train_idx:
-            train_pairs.append(trainval_pairs[pair_idx])
-
-        val_pairs = []
-        for pair_idx in val_idx:
-            val_pairs.append(trainval_pairs[pair_idx])
+        train_pairs = [trainval_pairs[i] for i in train_idx]
+        val_pairs = [trainval_pairs[i] for i in val_idx]
 
         self.train_pairs = train_pairs
         self.val_pairs = val_pairs
@@ -236,7 +237,7 @@ class ImagineExportPairs(Dataset):
         dat_m = self.root / f"{uid_m}_cube.dat"
         dat_c = self.root / f"{uid_c}_cube.dat"
         
-        # load both cubes -> change to channel first for PyTorch
+        # load both cubes in channel first format for PyTorch
         xm = self._load_cube_chw(dat_m) # (C,H,W)
         xc = self._load_cube_chw(dat_c) # (C,H,W)
 
@@ -244,16 +245,25 @@ class ImagineExportPairs(Dataset):
         xmt = torch.from_numpy(xm)
         xct = torch.from_numpy(xc)
 
-        # apply optional transfrom 
+        mm = (xmt.abs().sum(dim=0, keepdim=True) > 0).to(dtype=torch.float32)   # (1,H,W)
+        mc = (xct.abs().sum(dim=0, keepdim=True) > 0).to(dtype=torch.float32)
+
+        # apply optional transform 
         if self.transform is not None:
-            xmt, xct = self.transform(xmt, xct)
+            out = self.transform(xmt, xct, mm, mc)
+            if len(out) == 2:
+                xmt, xct = out
+            else:
+                xmt, xct, mm, mc = out
 
         # build output dict
         sample = {
-            "xm": xmt,
-            "xc": xct,
-            "label": torch.tensor(int(activity), dtype=torch.long),
-            "pair_id": uid_m
+            'xm': xmt,
+            'xc': xct,
+            'mask_m': mm,
+            'mask_c': mc,
+            'label': torch.tensor(int(activity), dtype=torch.long),
+            'pair_id': f'{uid_m}_{uid_c}'
         }
         return sample
     
@@ -272,6 +282,6 @@ class ImagineExportPairs(Dataset):
             ) from e
         
         chw = np.transpose(bil, (1, 0, 2))  # (C, H, W)
-        chw = np.ascontiguousarray(chw)     # ensures contigous layout
+        chw = np.ascontiguousarray(chw)     # ensures contiguous layout
 
         return chw

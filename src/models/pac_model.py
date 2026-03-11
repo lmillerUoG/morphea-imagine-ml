@@ -1,62 +1,63 @@
-""" Full assembly of the parts to form the complete network """
+""" Full PAC classifier assembly from encoder, fusion and head modules"""
 
 from .pac_parts import *
+import torch.nn.functional as F
 
 class PAClassifier(nn.Module):
-    def __init__(self, n_channels, n_classes, bilinear=False, base=64):
+    def __init__(self, n_channels, n_classes, base=32):
         """
         n_channels: input bands
         n_classes: output classes
-        bilinear: controls bottleneck factor
-        base: base width (64 -> 128 -> 256 -> 512)
+        base: base width of encoder channels
         """
-        super(PAClassifier, self).__init__()
+        super().__init__()
         self.n_channels = n_channels
         self.n_classes = n_classes
-        self.bilinear = bilinear
 
-        # encoder path
-        self.inc = (DoubleConv(n_channels, base))
-        self.down1 = (Down(base, base * 2))
-        self.down2 = (Down(base * 2, base * 4))
-        self.down3 = (Down(base * 4, base * 8))
+        self.spec_stem = nn.Sequential(
+            nn.Conv2d(n_channels, base, kernel_size=1, bias=False),
+            nn.GroupNorm(32, base),
+            nn.ReLU(inplace=True)
+        )
+        # encoder downsampling
+        self.inc = DoubleConv(base, base)
+        self.down1 = Down(base, base * 2)
+        self.down2 = Down(base * 2, base * 4)
+        self.down3 = Down(base * 4, base * 8)
 
-        factor = 2 if bilinear else 1
-        self.down4 = (Down(base * 8, (base * 16) // factor))
+        bottleneck_channels = (base * 8)
 
-        # bottleneck channels, 1024//factor when base=64
-        bottleneck_channels = (base * 16) // factor
+        # pair fusion + classification head
+        self.fusion = TwinFusion() # masked_pooling + lesion/control/difference fusion
+        self.head = (TwinHead(in_features=(3 * bottleneck_channels), hidden_features=bottleneck_channels, num_classes=n_classes))
 
-        # twin-specific classifier (replaces Up/OutConv)
-        self.fusion = (TwinFusion(bottleneck_channels)) # |fm - fc| -> 1x1 conv
-        self.head = (TwinHead(bottleneck_channels, n_classes))  # global average pooling -> linear classifier
-
-    def _encode(self, x):
-        """ Run one branch of the encoder"""
+    def _encode(self, x, mask=None):
+        """ Run one branch of the encoder and downsample the mask alongside features"""
+        x = self.spec_stem(x)
         x1 = self.inc(x)
+        mask2 = F.max_pool2d(mask, kernel_size=2, stride=2)
         x2 = self.down1(x1)
+        mask3 = F.max_pool2d(mask2, kernel_size=2, stride=2)
         x3 = self.down2(x2)
+        mask4 = F.max_pool2d(mask3, kernel_size=2, stride=2)
         x4 = self.down3(x3)
-        x5 = self.down4(x4) # bottleneck feature map
-        return x5
+        x4 = x4 * mask4
+        return x4, mask4
     
-    def forward(self, xm, xc):
+    def forward(self, xm, xc, mask_m=None, mask_c=None):
         """
         xm: (B, C, H, W) - morphea/lesion
         xc: (B, C, H, W) - control
         return: logits (B, n_classes)
         """
-        fm = self._encode(xm)  # encode branch A
-        fc = self._encode(xc)  # encode branch B (shared weights)
-        z = self.fusion(fm, fc) # late fusion at bottleneck resolution
-        logits = self.head(z)   # pooled classification
+        if mask_m is None:
+            mask_m = (xm.abs().sum(dim=1, keepdim=True) > 0).float()
+        if mask_c is None:
+            mask_c = (xc.abs().sum(dim=1, keepdim=True) > 0).float()
+            
+        fm, mm4 = self._encode(xm, mask_m)  # encode branch A
+        fc, mc4 = self._encode(xc, mask_c)  # encode branch B (shared weights)
+        z = self.fusion(fm, fc, mm4, mc4) # masked pooled late fusion at encoded features
+
+        logits = self.head(z)   # MLP classification on fused pooled features
         return logits
-    
-    def use_checkpointing(self):
-        self.inc = torch.utils.checkpoint(self.inc)
-        self.down1 = torch.utils.checkpoint(self.down1)
-        self.down2 = torch.utils.checkpoint(self.down2)
-        self.down3 = torch.utils.checkpoint(self.down3)
-        self.down4 = torch.utils.checkpoint(self.down4)
-        self.fusion = torch.utils.checkpoint(self.fusion)
-        self.head = torch.utils.checkpoint(self.head)

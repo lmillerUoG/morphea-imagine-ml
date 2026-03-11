@@ -1,4 +1,4 @@
-"""Paired geometric data augementation for hyperspectral lesion-control pairs."""
+"""Paired geometric data augmentation for hyperspectral lesion-control pairs."""
 
 import logging
 
@@ -6,28 +6,35 @@ import torch
 import torch.nn.functional as F
 
 class PairedCompose:
-    """Compose paired transforms"""
+    """Compose paired transforms applied consistently to lesion/control tensors and optional masks"""
     def __init__(self, transforms):
         self.transforms = list(transforms)
 
-    def __call__(self, xm, xc):
+    def __call__(self, xm, xc, mm=None, mc=None):
         for t in self.transforms:
-            xm, xc = t(xm, xc)
+            out = t(xm, xc, mm, mc)
 
-        return xm, xc
+            if len(out) == 2:
+                xm, xc = out
+            elif len(out) == 4:
+                xm, xc, mm, mc = out
+            else:
+                raise ValueError('Transform must return (xm, xc) or (xm, xc, mm, mc)')
+
+        return xm, xc, mm, mc
 
 class PairedROICropResize:
     """
-    Crop each image to its own square ROI
-    Apply same pair scaling decision to both based on max side
-    Center on an out_size x out_size canvas
+    Crop lesion and control cubes into their own ROIs, then apply a shared pair-wise 
+    scaling rule based on the larger ROI side and return centered outputs of size (out_size, out_size).
+    Masks are cropped and tranformed alongside cubes
     """
     def __init__(self, out_size=384, margin=0.05, max_up=2.0):
         self.out_size = out_size
         self.margin = margin
         self.max_up = max_up
     
-    def __call__(self, xm, xc):
+    def __call__(self, xm, xc, mm=None, mc=None):
         # compute each ROI box + side
         box_m = self._roi_square_box(xm)
         box_c = self._roi_square_box(xc)
@@ -35,18 +42,18 @@ class PairedROICropResize:
         side_m = box_m[2] if box_m is not None else 0
         side_c = box_c[2] if box_c is not None else 0
 
-        # pair decision, use larger ROI, clamped to at least 1 to avoid zero div
+        # shared scaling decision for the pair, use larger ROI side
         side_pair = max(max(side_m, side_c), 1)
 
         # crop both independently
-        xm_crop, mask_m = self._crop_from_box(xm, box_m)
-        xc_crop, mask_c = self._crop_from_box(xc, box_c)
+        xm_crop, mm_crop = self._crop_from_box(xm, mm, box_m)
+        xc_crop, mc_crop = self._crop_from_box(xc, mc, box_c)
 
         # apply same scale policy to both
-        xm_out = self._scale_crop(xm_crop, mask_m, side_pair)
-        xc_out = self._scale_crop(xc_crop, mask_c, side_pair)
+        xm_out, mm_out = self._scale_crop(xm_crop, mm_crop, side_pair)
+        xc_out, mc_out = self._scale_crop(xc_crop, mc_crop, side_pair)
 
-        return xm_out, xc_out
+        return xm_out, xc_out, mm_out, mc_out
     
     def _roi_square_box(self, x):
         """Return (y0, x0, side) for square ROI"""
@@ -118,19 +125,23 @@ class PairedROICropResize:
         return int(y0), int(x0), int(side)
 
 
-    def _crop_from_box(self, x, box):
+    def _crop_from_box(self, x, mask, box):
         """Crop x to box, also returns cropped mask"""
         C, H, W = x.shape
         if box is None:
             x_zeros = x.new_zeros((C, 1, 1))
+            if mask is None:
+                return x_zeros, None
             m_zeros = x.new_zeros((1, 1, 1))
             return x_zeros, m_zeros
         
         y0, x0, side = box
         x_crop = x[:, y0:y0+side, x0:x0+side]
 
-        mask = (x.abs().sum(dim=0) > 0.0)
-        m_crop = mask[y0:y0+side, x0:x0+side].float().unsqueeze(0)  # (1,side,side)
+        if mask is None:
+            return x_crop, None
+        
+        m_crop = mask[:, y0:y0+side, x0:x0+side]  # (1,side,side)
 
         return x_crop, m_crop
 
@@ -139,33 +150,47 @@ class PairedROICropResize:
         C, H, W = x_crop.shape
         T = self.out_size
 
-        # paste into side_pair x side_pair, both become same size
+        # paste into side_pair x side_pair canvas si both branches share spatial scaling basis
         x_sp = x_crop.new_zeros((C, side_pair, side_pair))
-        mask_sp = x_crop.new_zeros((1, side_pair, side_pair))
 
         yy = (side_pair - H) // 2
         xx = (side_pair - W) // 2
         x_sp[:, yy:yy+H, xx:xx+W] = x_crop
-        mask_sp[:, yy:yy+H, xx:xx+W] = mask_crop
+
+        if mask_crop is not None:
+            mask_sp = x_crop.new_zeros((1, side_pair, side_pair))
+            mask_sp[:, yy:yy+H, xx:xx+W] = mask_crop
+        else:
+            mask_sp = None
 
         if side_pair == T:
-            return x_sp * mask_sp
+            x_sp = x_sp * mask_sp
+            return x_sp, mask_sp
 
         if side_pair > T:
             # shrink to T (avoiding aliasing)
             x_rs = F.interpolate(x_sp.unsqueeze(0), size=(T, T), mode='area').squeeze(0)
-            mask_rs = F.interpolate(mask_sp.unsqueeze(0), size=(T, T), mode='nearest').squeeze(0).clamp(0, 1)
-            x_rs = x_rs * mask_rs   # removes any halo non-zeros
-            return x_rs
+
+            if mask_sp is not None:
+                mask_rs = F.interpolate(mask_sp.unsqueeze(0), size=(T, T), mode='nearest').squeeze(0).clamp(0, 1)
+                x_rs = x_rs * mask_rs   # removes any halo non-zeros
+            else:
+                mask_rs = None
+            return x_rs, mask_rs
         
-        # scale up, clamp by using side_pair
+        # scale up only if required magnification does not exceed max_up
         scale = T / float(side_pair)
         if scale <= self.max_up:
             x_rs = F.interpolate(x_sp.unsqueeze(0), size=(T, T), mode='nearest').squeeze(0)
-            mask_rs = F.interpolate(mask_sp.unsqueeze(0), size=(T, T), mode='nearest').squeeze(0).clamp(0, 1)
-            x_rs = x_rs * mask_rs
-            return x_rs
-        
+
+            if mask_sp is not None:
+                mask_rs = F.interpolate(mask_sp.unsqueeze(0), size=(T, T), mode='nearest').squeeze(0).clamp(0, 1)
+                x_rs = x_rs * mask_rs
+            else:
+                mask_rs = None
+
+            return x_rs, mask_rs
+
         # too much upscaling, just paste crop onto black canvas
         x_out = x_crop.new_zeros((C, T, T))
         mask_out = x_crop.new_zeros((1, T, T))
@@ -173,10 +198,15 @@ class PairedROICropResize:
         yy2 = (T - side_pair)//2
         xx2 = (T - side_pair)//2
         x_out[:, yy2:yy2+side_pair, xx2:xx2+side_pair] = x_sp
-        mask_out[:, yy2:yy2+side_pair, xx2:xx2+side_pair] = mask_sp
-        return x_out * mask_out
 
-
+        if mask_sp is not None:
+            mask_out[:, yy2:yy2+side_pair, xx2:xx2+side_pair] = mask_sp
+            x_out = x_out * mask_out
+        else:
+            mask_out = None
+            
+        return x_out, mask_out
+    
 class PairedRandomFlipRotate:
     """
     Samples one of 8 unique transforms:
@@ -184,7 +214,7 @@ class PairedRandomFlipRotate:
     - optionally apply horizontal flip
     Applies to both lesion and control tensors
     """
-    def __call__(self, xm, xc):
+    def __call__(self, xm, xc, mm=None, mc=None):
         """
         Apply paired random geometric augmentation.
         Called every time a training sample is fetched, "online stochastic augmentation".
@@ -197,7 +227,7 @@ class PairedRandomFlipRotate:
             raise ValueError("Transform expects input shape (C, H, W).")
         
         if xm.dtype != xc.dtype:
-            raise ValueError("Transform expects lesion and contol to have the same dtype.")
+            raise ValueError("Transform expects lesion and control to have the same dtype.")
         
         # choose one of 8 transforms uniformly
         code = torch.randint(low=0, high=8, size=(1,)).item()   # code 0-7
@@ -210,10 +240,18 @@ class PairedRandomFlipRotate:
         if k:
             xm = torch.rot90(xm, k=k, dims=(1, 2))
             xc = torch.rot90(xc, k=k, dims=(1, 2))
+            if mm is not None:
+                mm = torch.rot90(mm, k=k, dims=(1, 2))
+            if mc is not None:
+                mc = torch.rot90(mc, k=k, dims=(1, 2))
 
-        # horizonal flip (width dimension)
+        # horizontal flip (width dimension)
         if do_hflip:
             xm = torch.flip(xm, dims=(2,))
             xc = torch.flip(xc, dims=(2,))
+            if mm is not None:
+                mm = torch.flip(mm, dims=(2,))
+            if mc is not None:
+                mc = torch.flip(mc, dims=(2,))
 
-        return xm, xc
+        return xm, xc, mm, mc

@@ -64,22 +64,22 @@ def train_model(
         seed: int = 2025
 ):
     """Main training loop, on one k-fold split"""
-    # 1) set transforms for augmentation
+    # set transforms for augmentation
     train_transform = PairedCompose([PairedRandomFlipRotate(), PairedROICropResize(out_size=384, margin=0.05)])
     eval_transform = PairedROICropResize(out_size=384, margin=0.05)
 
 
-    # 2) Build train/val/test datasets from anonymised export
-    # build splits once using base (role is irrelevant here, just used to trigger split logic)
+    # build train/val/test datasets from anonymised export
+    # build fold split once using base (role is irrelevant here, just used to trigger split logic)
     base = ImagineExportPairs(root=export_root, csv_name=csv_name, role='train', kfold_k=kfold_k, fold_idx=fold_idx, seed=seed, transform=None)
     #training dataset for this fold (uses precomputed train pairs and augmentation)
     train_set = ImagineExportPairs(root=export_root, csv_name=csv_name, role='train', kfold_k=kfold_k, fold_idx=fold_idx, seed=seed, transform=train_transform, pairs=base.train_pairs)
-    # val dataset for this fold (no augmentation)
+    # val dataset for this fold (no random augmentation)
     val_set = ImagineExportPairs(root=export_root, csv_name=csv_name, role='val', kfold_k=kfold_k, fold_idx=fold_idx, seed=seed, transform=eval_transform, pairs=base.val_pairs)
-    # test dataset (held out once, evaluated on best epoch of each fold)
+    # test dataset for this fold (evaluated once using checkpoint selected on val)
     test_set = ImagineExportPairs(root=export_root, csv_name=csv_name, role='test', kfold_k=kfold_k, fold_idx=fold_idx, seed=seed, transform=eval_transform, pairs=base.test_pairs)
 
-    # 3) Dataloaders
+    # Dataloaders
     loader_args = dict(batch_size=batch_size, num_workers=2 if (device.type == "cuda") else 0, pin_memory=(device.type == "cuda")) 
     train_loader = DataLoader(train_set, shuffle=True, **loader_args) # shuffle for training data
     val_loader = DataLoader(val_set, shuffle=False, drop_last=False, **loader_args)
@@ -97,9 +97,10 @@ def train_model(
         Mixed Precision: {amp}
     ''')
 
-    # 5) Optimiser / Scheduler / Loss
-    optimiser = optim.RMSprop(model.parameters(), lr=learning_rate, weight_decay=weight_decay, momentum=momentum)
-    scheduler = optim.lr_scheduler.ReduceLROnPlateau(optimiser, mode='max', factor = 0.5, patience=5) # maximise accuracy
+    # Optimiser / Scheduler / Loss
+    optimiser = optim.Adam(model.parameters(), lr=learning_rate, weight_decay=weight_decay)
+    # reduce LR when val monitor stops improving
+    scheduler = optim.lr_scheduler.ReduceLROnPlateau(optimiser, mode='max', factor = 0.5, patience=5) 
     grad_scaler = torch.amp.GradScaler(enabled=amp) # amp scaler
 
     # weighted cross entropy
@@ -142,12 +143,13 @@ def train_model(
 
     metrics_csv = fold_dir / 'metrics.csv'
 
-    # best checkpoint
+    # best checkpoint according to chosen val monitor
     best_val = -float('inf')
     best_epoch = -1
     best_path = None
+    best_monitor = None
 
-    # 6) Epoch loop
+    # Epoch loop
     for epoch in range(1, epochs + 1):
         model.train()
         epoch_loss = 0.0    # accumulate loss over epoch
@@ -161,18 +163,21 @@ def train_model(
                 xc = batch['xc']   # control cube (B, 204, 512, 512)
                 y = batch['label']  # activity label (0/1)
 
-                # move tensors to device and set dtype, non_blocking allows cpu to gpu transfers to happen asynchronously
-                # (opt: for xm/xc, set memory_format=torch.channel_last for GPU)
+                # move batch tensors to device
+                # non_blocking can speed host to GPU transfer when pinned memory used
                 xm = xm.to(device=device, dtype=torch.float32, non_blocking=True)
                 xc = xc.to(device=device, dtype=torch.float32, non_blocking=True)
                 y =  y.to(device=device, dtype=torch.long, non_blocking=True)
 
+                mm = batch.get('mask_m').to(device=device, dtype=torch.float32, non_blocking=True)  # (B,1,H,W)
+                mc = batch.get('mask_c').to(device=device, dtype=torch.float32, non_blocking=True)
+
                 # forward pass with optional amp
                 with torch.autocast(device_type=(device.type if device.type != 'mps' else 'cpu'), enabled=amp):
-                    logits = model(xm, xc)  # twin forward: shared encoder on both inputs
+                    logits = model(xm, xc, mm, mc)  # twin forward: shared encoder on both inputs
                     loss = criterion(logits, y)     # CE loss
 
-                # backward pass
+                # backward pass + gradient scaling/clipping
                 optimiser.zero_grad(set_to_none=True)   # zero grads
                 grad_scaler.scale(loss).backward()      # backprop (and scale grads for amp)
                 grad_scaler.unscale_(optimiser)         # unscale before clipping
@@ -221,25 +226,33 @@ def train_model(
         }
         append_metrics_row(metrics_csv, metrics_row)
 
-        # track best epoch by validation balanced acc
-        current_val = val_metrics['balanced_acc']
-        if current_val > best_val:
+        # track best epoch by validation AUROC, fall back to balanced acc if AUROC undef
+        val_auroc = val_metrics.get('auroc', None)
+        if (val_auroc is None) or (isinstance(val_auroc, float) and np.isnan(val_auroc)):
+            current_val = float(val_metrics['balanced_acc'])
+            monitor_name = 'val_balanced_acc (fallback)'
+        else:
+            current_val = float(val_auroc)
+            monitor_name = 'val_auroc'
+
+        if current_val >= best_val:
             best_val = current_val
             best_epoch = epoch
+            best_monitor = monitor_name
 
             ckpt_dir = fold_dir / 'checkpoints'
             ckpt_dir.mkdir(exist_ok=True)
             best_path = ckpt_dir / 'best.pth'
             torch.save(model.state_dict(), str(best_path))
-            logging.info(f'New best model @ epoch {epoch} | val_balanced_acc={best_val:.4f} | saved {best_path}')
+            logging.info(f'New best model @ epoch {epoch} | {monitor_name}={best_val:.4f}| saved {best_path}')
 
-        # after adding more performance metrics, scheduler still expects a scalar
-        scheduler.step(val_metrics['balanced_acc']) # update LR scheduler with balanced accuracy
+        # scheduler steps on same scalar used for checkpoint selection
+        scheduler.step(current_val) # update LR scheduler with best monitor
 
         current_lr = optimiser.param_groups[0]['lr']
         logging.info(f'Learning rate after epoch {epoch}: {current_lr:.6e}')
 
-        if np.isnan(val_metrics['auroc']):
+        if val_metrics.get('auroc', None) is None or np.isnan(val_metrics['auroc']):
             auroc_str = 'nan'
         else:
             auroc_str = f"{val_metrics['auroc']:.4f}"
@@ -290,9 +303,10 @@ def train_model(
         with (fold_dir / 'test_metrics.json').open('w') as f:
             json.dump(
                 {
-                    f'fold_idx :{fold_idx} | '
-                    f'best_epoch': best_epoch,
-                    'best_val_balanced_acc': float(best_val),
+                    'fold_idx' :fold_idx,
+                    'best_epoch': best_epoch,
+                    'best_val_monitor': best_monitor,
+                    'best_val_score': float(best_val),
                     'test_metrics': test_metrics
                 },
                 f, indent=2
@@ -301,7 +315,8 @@ def train_model(
     return{
         'fold_idx': fold_idx,
         'best_epoch': best_epoch,
-        'best_val_balanced_acc': best_val,
+        'best_val_monitor': best_monitor,
+        'best_val_score':best_val,
         'test_metrics': test_metrics
     }
 
@@ -314,7 +329,7 @@ def get_args():
 
     parser.add_argument('--learning-rate', '-l', type=float, default=1e-3, help='Learning rate')
     parser.add_argument('--momentum', type=float, default=0.4, help='RMSprop momentum')
-    parser.add_argument('--weight-decay', type=float, default=1e-4, help='Weight decay (L2)')
+    parser.add_argument('--weight-decay', type=float, default=1e-4, help='AdamW weight decay')
     parser.add_argument('--grad-clip', type=float, default=1.0, help='gradient clipping max norm')
 
     parser.add_argument('--amp', action='store_true', default=False, help='Use mixed precision')
@@ -347,8 +362,8 @@ if __name__ == '__main__':
         'run_id': run_id,
         'time_stamp': run_id,
         'device': str(device),
-        'optimiser': 'RMSprop',
-        'monitor': 'val_balanced_acc',
+        'optimiser': 'AdamW',
+        'monitor': 'val_auroc (fallback:val_balanced_acc)',
         'mode': 'max',
         'args': vars(args)
     }
@@ -362,11 +377,14 @@ if __name__ == '__main__':
         logging.info(f'---------- Starting fold {fold_idx}/{args.kfold_k - 1} ----------')
 
         # new model per fold
-        model = PAClassifier(n_channels=args.in_channels, n_classes=args.classes, bilinear=False)
+        model = PAClassifier(n_channels=args.in_channels, n_classes=args.classes, base=32)
         # expose attributes for familiar logging lines
         model.n_channels = args.in_channels
         model.n_classes = args.classes
-        model = model.to(memory_format=torch.channels_last).to(device)
+
+        model = model.to(device)
+        if device.type == 'cuda':
+            model = model.to(memory_format=torch.channels_last)
 
         logging.info(f"Fold output dir: {run_dir / f'fold_{fold_idx}'}")
 
