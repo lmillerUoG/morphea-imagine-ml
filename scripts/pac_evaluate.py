@@ -3,6 +3,7 @@ import sys
 import csv
 import logging
 from pathlib import Path
+import pandas as pd
 
 import torch
 import torch.nn.functional as F
@@ -18,9 +19,41 @@ if str(PROJECT_ROOT) not in sys.path:
 # import dataset + model
 from src.data.imagine_export_pairs import ImagineExportPairs
 from src.models.pac_model import PAClassifier
+from src.data.paired_transforms import PairedROICropResize
+
+def build_metadata_lookup(csv_path):
+    """Load metadata CSV and build lookup by a lesion id"""
+    meta =  pd.read_csv(csv_path)
+
+    # keep only lesion rows, otherwise each pair appears twice
+    meta = meta[meta['Morphea_Control'] == 'Morphea']
+
+    candidate_cols = [
+        'Erythema',
+        'Induration',
+        'Deep Atrophy',
+        'Dermal Atrophy',
+        'Dyspigmentation',
+        'Sclerosis'
+    ]
+
+    # keep columns that exist in the CSV
+    severity_cols = [c for c in candidate_cols if c in meta.columns]
+
+    if 'Mask Name Anon' not in meta.columns:
+        raise ValueError("Metadata CSV must contain 'Mask Name Anon'.")
+    
+    meta_lookup = {}
+    for _, row in meta.iterrows():
+        # lesion identifier used by dataset
+        lesion_id = str(row['Mask Name Anon'])
+        # store row as dict
+        meta_lookup[lesion_id] = row.to_dict()
+
+    return meta_lookup, severity_cols
 
 @torch.inference_mode()
-def evaluate(model, loader, device, amp=False):
+def evaluate(model, loader, device, amp=False, meta_lookup=None, severity_cols=None):
     """Evaluate model on a DataLoader and return classification metrics"""
     model.eval()
 
@@ -34,6 +67,8 @@ def evaluate(model, loader, device, amp=False):
         mm = batch.get('mask_m').to(device, dtype=torch.float32)
         mc = batch.get('mask_c').to(device, dtype=torch.float32)
         pair_ids = batch['pair_id']
+        lesion_ids = batch['lesion_id']
+        control_ids = batch['control_id']
 
         # mixed precision inference
         with torch.autocast(device_type=(device.type if device.type != 'mps' else 'cpu'), enabled=amp):
@@ -43,17 +78,47 @@ def evaluate(model, loader, device, amp=False):
         preds = probs.argmax(dim=1)          # predicted class (B,)
 
         # per-sample rows
-        for pid, yt, p, yp in zip(pair_ids, y, probs, preds):
+        for pid, lid, cid, yt, p, yp in zip(pair_ids, lesion_ids, control_ids, y, probs, preds):
+            # extract true label and predicted label
+            y_true_i = int(yt.item())
+            y_pred_i = int(yp.item())
+            # extract probabilities for each class
             p0 = float(p[0].item())
             p1 = float(p[1].item())
+
+            # determine correctness
+            correct = int(y_true_i == y_pred_i)
+
+            # determine confusion matrix category
+            if y_true_i == 1 and y_pred_i == 1:
+                confusion_type = 'TP'
+            elif y_true_i == 0 and y_pred_i == 0:
+                confusion_type = 'TN'
+            elif y_true_i == 0 and y_pred_i == 1:
+                confusion_type = 'FP'
+            else:
+                confusion_type = 'FN'
             
-            rows.append({
-                "pair_id": str(pid),
-                "y_true": int(yt.item()),
-                "prob_class0": p0,
-                "prob_class1": p1,
-                "pred_class": int(yp.item()),
-            })
+            # dict representing the prediction
+            row = {
+                'pair_id': str(pid),
+                'lesion_id': str(lid),
+                'control_id': str(cid),
+                'y_true': y_true_i,
+                'prob_class0': p0,
+                'prob_class1': p1,
+                'pred_class': y_pred_i,
+                'correct': correct,
+                'confusion_type': confusion_type,
+            }
+
+            # append severity grades from metadata if available
+            if meta_lookup is not None:
+                lesion_meta = meta_lookup.get(str(lid), {})
+                for col in (severity_cols or []):
+                    row[col] = lesion_meta.get(col, None)
+
+            rows.append(row)
 
     # build arrays from per-sample rows
     y_true = np.array([r['y_true'] for r in rows], dtype=np.int64)  # ground truth class
@@ -109,16 +174,20 @@ def evaluate(model, loader, device, amp=False):
 
 def write_csv(rows, out_csv):
     out_csv.parent.mkdir(parents=True, exist_ok=True)
+
+    if not rows:
+        return
+    
+    fieldnames = list(rows[0].keys())
+
     with out_csv.open('w', newline='') as f:
-        writer = csv.DictWriter(f, fieldnames=
-            ['pair_id', 'y_true', 'prob_class0', 'prob_class1', 'pred_class']
-        )
+        writer = csv.DictWriter(f, fieldnames=fieldnames)
         writer.writeheader()
         writer.writerows(rows)
 
 def main():
-    """CLI to evaluate a saved checkpoint on the test split."""
-    p = argparse.ArgumentParser(description='Evaluate PSE Classifier checkpoint on test split')
+    """CLI to evaluate a saved checkpoint on the val or test split."""
+    p = argparse.ArgumentParser(description='Evaluate PAC Classifier checkpoint on test split')
     p.add_argument('--ckpt', type=str, required=True, help='Path to .pth/.pt state_dict')
     p.add_argument('--dir-export', type=str, required=True, help='Folder with *_cube.dat + CSV')
     p.add_argument('--csv-name', type=str, default='morphea_image_metadata_anon.csv')
@@ -141,7 +210,9 @@ def main():
     logging.basicConfig(level=logging.INFO, format='%(levelname)s: %(message)s')
 
     # build test set loader 
-    dataset = ImagineExportPairs(root=args.dir_export, csv_name=args.csv_name, role=args.subset, kfold_k=args.kfold_k, fold_idx=args.fold_idx, seed=args.seed, transform=None)
+    eval_transform = PairedROICropResize(out_size=384, margin=0.05)
+
+    dataset = ImagineExportPairs(root=args.dir_export, csv_name=args.csv_name, role=args.subset, kfold_k=args.kfold_k, fold_idx=args.fold_idx, seed=args.seed, transform=eval_transform)
     loader = DataLoader(dataset, batch_size=args.batch_size, shuffle=False, num_workers=args.num_workers, pin_memory=False) # pin memory can be enabled for faster GPU transfers
     
     # device & model
@@ -158,8 +229,12 @@ def main():
         state_dict = state
     model.load_state_dict(state_dict)
 
+    # build metadata lookup
+    meta_csv_path = Path(args.dir_export) / args.csv_name
+    meta_lookup, severity_cols = build_metadata_lookup(meta_csv_path)
+
     # evaluate metrics
-    metrics, rows = evaluate(model, loader, device, amp=args.amp)
+    metrics, rows = evaluate(model, loader, device, amp=args.amp, meta_lookup=meta_lookup, severity_cols=severity_cols)
 
     if np.isnan(metrics['auroc']):
         auroc_str = "nan"

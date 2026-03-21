@@ -263,6 +263,8 @@ class ImagineExportPairs(Dataset):
             'mask_m': mm,
             'mask_c': mc,
             'label': torch.tensor(int(activity), dtype=torch.long),
+            'lesion_id': uid_m,
+            'control_id': uid_c,
             'pair_id': f'{uid_m}_{uid_c}'
         }
         return sample
