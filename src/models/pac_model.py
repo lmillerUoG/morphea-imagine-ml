@@ -13,7 +13,6 @@ class PAClassifier(nn.Module):
         super().__init__()
         self.n_channels = n_channels
         self.n_classes = n_classes
-
         self.spec_stem = nn.Sequential(
             nn.Conv2d(n_channels, base, kernel_size=1, bias=False),
             nn.GroupNorm(32, base),

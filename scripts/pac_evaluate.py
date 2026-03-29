@@ -19,7 +19,7 @@ if str(PROJECT_ROOT) not in sys.path:
 # import dataset + model
 from src.data.imagine_export_pairs import ImagineExportPairs
 from src.models.pac_model import PAClassifier
-from src.data.paired_transforms import PairedROICropResize
+from src.data.paired_transforms import PairedROICropResize, PairedSelectBands, PairedCompose
 
 def build_metadata_lookup(csv_path):
     """Load metadata CSV and build lookup by a lesion id"""
@@ -51,6 +51,19 @@ def build_metadata_lookup(csv_path):
         meta_lookup[lesion_id] = row.to_dict()
 
     return meta_lookup, severity_cols
+
+def get_band_indices(band_mode):
+    if band_mode == 'full':
+        return list(range(204))
+    if band_mode == 'lower_half':
+        return list(range(0, 102))
+    if band_mode == 'upper_half':
+        return list(range(102, 204))
+    if band_mode == 'upper_q1':
+        return list(range(102, 153))
+    if band_mode == 'upper_q2':
+        return list(range(153, 204))
+    raise ValueError(f'Unknown band_mode: {band_mode}')
 
 @torch.inference_mode()
 def evaluate(model, loader, device, amp=False, meta_lookup=None, severity_cols=None):
@@ -203,6 +216,8 @@ def main():
     p.add_argument('--seed', type=int, default=2025, help='Seed for deterministic fold split')
     p.add_argument('--subset', choices=['val', 'test'], default='test', help='Which split to evaluate')
 
+    p.add_argument('--band-mode', choices=['full', 'lower_half', 'upper_half', 'upper_q1', 'upper_q2'], default='full')
+
     p.add_argument('--out-dir', type=str, default='outputs/preds', help='Directory to save predictions CSV')
     p.add_argument("--out-name", type=str, default=None, help='Optional custom CSV filename (default: predictions_<subset>.csv)')
     args = p.parse_args()
@@ -210,7 +225,9 @@ def main():
     logging.basicConfig(level=logging.INFO, format='%(levelname)s: %(message)s')
 
     # build test set loader 
-    eval_transform = PairedROICropResize(out_size=384, margin=0.05)
+    band_indices = get_band_indices(args.band_mode)
+
+    eval_transform = PairedCompose([PairedSelectBands(band_indices), PairedROICropResize(out_size=384, margin=0.05)])
 
     dataset = ImagineExportPairs(root=args.dir_export, csv_name=args.csv_name, role=args.subset, kfold_k=args.kfold_k, fold_idx=args.fold_idx, seed=args.seed, transform=eval_transform)
     loader = DataLoader(dataset, batch_size=args.batch_size, shuffle=False, num_workers=args.num_workers, pin_memory=False) # pin memory can be enabled for faster GPU transfers
@@ -219,7 +236,7 @@ def main():
     device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
     logging.info(f"Using device: {device}")
 
-    model = PAClassifier(n_channels=args.in_channels, n_classes=args.classes, base=32).to(device)
+    model = PAClassifier(n_channels=len(band_indices), n_classes=args.classes, base=32).to(device)
 
     # load checkpoint, supports raw state_dict or dict containing 'model'
     state = torch.load(args.ckpt, map_location=device)
@@ -250,7 +267,7 @@ def main():
     out_dir.mkdir(parents=True, exist_ok=True)
 
     if args.out_name is None:
-        out_csv = out_dir / f'fold_{args.fold_idx}_predictions_{args.subset}.csv'
+        out_csv = out_dir / f'fold_{args.fold_idx}_{args.band_mode}_predictions_{args.subset}.csv'
     else:
         out_csv = out_dir / args.out_name
 

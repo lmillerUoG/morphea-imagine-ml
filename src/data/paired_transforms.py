@@ -5,6 +5,19 @@ import logging
 import torch
 import torch.nn.functional as F
 
+class PairedSelectBands:
+    """
+    Select a subset of spectral bands from lesion/control cubes.
+    Masks are passed through unchanged.
+    """
+    def __init__(self, band_indices):
+        self.band_indices = list(band_indices)
+
+    def __call__(self, xm, xc, mm=None, mc=None):
+        xm = xm[self.band_indices, :, :]
+        xc = xc[self.band_indices, :, :]
+        return xm, xc, mm, mc
+
 class PairedCompose:
     """Compose paired transforms applied consistently to lesion/control tensors and optional masks"""
     def __init__(self, transforms):

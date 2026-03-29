@@ -23,13 +23,26 @@ if str(PROJECT_ROOT) not in sys.path:
 from src.data.imagine_export_pairs import ImagineExportPairs
 from src.models.pac_model import PAClassifier
 from scripts.pac_evaluate import evaluate
-from src.data.paired_transforms import PairedRandomFlipRotate, PairedCompose, PairedROICropResize
+from src.data.paired_transforms import PairedRandomFlipRotate, PairedCompose, PairedROICropResize, PairedSelectBands
 
 # metrics logging
 METRICS_FIELDS = [
     'epoch', 'lr', 'train_loss', 'train_acc', 'val_accuracy', 'val_balanced_acc', 'val_auroc', 'val_recall', 'val_precision',
     'val_specificity', 'val_f1', 'tp', 'tn', 'fp', 'fn', 'n_val'
 ]
+
+def get_band_indices(band_mode):
+    if band_mode == 'full':
+        return list(range(204))
+    if band_mode == 'lower_half':
+        return list(range(0, 102))
+    if band_mode == 'upper_half':
+        return list(range(102, 204))
+    if band_mode == 'upper_q1':
+        return list(range(102, 153))
+    if band_mode == 'upper_q2':
+        return list(range(153, 204))
+    raise ValueError(f'Unknown band_mode: {band_mode}')
 
 def append_metrics_row(csv_path, row):
     """Append one row of metrics to a csv file"""
@@ -61,12 +74,16 @@ def train_model(
         run_dir: str = 'outputs/runs/debug_run',
         kfold_k: int = 5,
         fold_idx: int = 0,
-        seed: int = 2025
+        seed: int = 2025,
+        band_mode: str = 'full'
 ):
     """Main training loop, on one k-fold split"""
     # set transforms for augmentation
-    train_transform = PairedCompose([PairedRandomFlipRotate(), PairedROICropResize(out_size=384, margin=0.05)])
-    eval_transform = PairedROICropResize(out_size=384, margin=0.05)
+    band_indices = get_band_indices(band_mode)
+    
+    train_transform = PairedCompose([PairedSelectBands(band_indices), PairedRandomFlipRotate(), PairedROICropResize(out_size=384, margin=0.05)])
+
+    eval_transform = PairedCompose([PairedSelectBands(band_indices),PairedROICropResize(out_size=384, margin=0.05)])
 
 
     # build train/val/test datasets from anonymised export
@@ -98,7 +115,7 @@ def train_model(
     ''')
 
     # Optimiser / Scheduler / Loss
-    optimiser = optim.Adam(model.parameters(), lr=learning_rate, weight_decay=weight_decay)
+    optimiser = optim.AdamW(model.parameters(), lr=learning_rate, weight_decay=weight_decay)
     # reduce LR when val monitor stops improving
     scheduler = optim.lr_scheduler.ReduceLROnPlateau(optimiser, mode='max', factor = 0.5, patience=5) 
     grad_scaler = torch.amp.GradScaler(enabled=amp) # amp scaler
@@ -341,12 +358,15 @@ def get_args():
     parser.add_argument('--csv-name', type=str, default='morphea_image_metadata_anon.csv', help='CSV filename')
     parser.add_argument('--out-root', type=str, default='outputs/runs', help='Root directory for run outputs')
 
+    parser.add_argument('--band-mode', choices=['full', 'lower_half', 'upper_half', 'upper_q1', 'upper_q2'], default='full', help='Which spectral subset to use')
+
     parser.add_argument('--kfold-k', type=int, default=5, help='Number of folds')
     parser.add_argument('--seed', type=int, default=2025, help='Seed for deterministic fold split')
     return parser.parse_args()
 
 if __name__ == '__main__':
     args = get_args()
+    band_indices = get_band_indices(args.band_mode)
 
     # cpu vs gpu selection
     logging.basicConfig(level=logging.INFO, format='%(levelname)s: %(message)s')
@@ -362,6 +382,9 @@ if __name__ == '__main__':
         'run_id': run_id,
         'time_stamp': run_id,
         'device': str(device),
+        'band_mode': args.band_mode,
+        'band_range': [band_indices[0], band_indices[-1]],
+        'selected_in_channels': len(band_indices),
         'optimiser': 'AdamW',
         'monitor': 'val_auroc (fallback:val_balanced_acc)',
         'mode': 'max',
@@ -377,9 +400,10 @@ if __name__ == '__main__':
         logging.info(f'---------- Starting fold {fold_idx}/{args.kfold_k - 1} ----------')
 
         # new model per fold
-        model = PAClassifier(n_channels=args.in_channels, n_classes=args.classes, base=32)
+        selected_in_channels = len(band_indices)
+        model = PAClassifier(n_channels=selected_in_channels, n_classes=args.classes, base=32)
         # expose attributes for familiar logging lines
-        model.n_channels = args.in_channels
+        model.n_channels = selected_in_channels
         model.n_classes = args.classes
 
         model = model.to(device)
@@ -404,7 +428,8 @@ if __name__ == '__main__':
             run_dir=str(run_dir),
             kfold_k=args.kfold_k,
             fold_idx=fold_idx,
-            seed=args.seed
+            seed=args.seed,
+            band_mode=args.band_mode
         )  
 
         fold_results.append(result)
