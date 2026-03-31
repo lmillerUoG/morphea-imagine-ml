@@ -36,8 +36,8 @@ class ImagineExportPairs(Dataset):
         self.test_pairs: List[Tuple[str, str, int]] = []
 
         # validate args
-        if role not in {'train', 'val', 'test'}:
-            raise ValueError("role must be 'train', 'val' or 'test'")
+        if role not in {'train', 'val', 'test', 'external'}:
+            raise ValueError("role must be 'train', 'val', 'test' or 'external'")
         if kfold_k < 2:
             raise ValueError("kfold_k must be >= 2")
         if not (0 <= fold_idx < kfold_k):
@@ -62,45 +62,57 @@ class ImagineExportPairs(Dataset):
         meta = pd.read_csv(csv_path)
 
         # check required columns
-        if not {"Mask Name Anon", "Control Name Anon", "Active"} <= set(meta.columns):
-            raise ValueError(
-                "CSV must contain 'Mask Name Anon', 'Control Name Anon' and 'Active' columns."
-            )
+        if not {'Mask Name Anon', 'Control Name Anon'} <= set(meta.columns):
+            raise ValueError("CSV must contain 'Mask Name Anon' and 'Control Name Anon' columns.")
+        
+        has_active = 'Active' in meta.columns
+
+        if (role != 'external') and (not has_active):
+            raise ValueError("CSV must contain 'Active' column for train/val/test roles.")
         
         # 1) METADATA FILTERING
-
         n_csv_total = len(meta)
 
-        # drop rows lacking ids or labels
-        meta2 = meta.dropna(subset=['Mask Name Anon', 'Control Name Anon', 'Active']).copy()
-        n_drop_missing = n_csv_total - len(meta2)
+        if has_active:
+            # drop rows lacking ids or labels
+            meta2 = meta.dropna(subset=['Mask Name Anon', 'Control Name Anon', 'Active']).copy()
+            n_drop_missing = n_csv_total - len(meta2)
 
-        # normalise labels
-        meta2['Active'] = meta2['Active'].astype(str).str.strip().str.lower()
+            # normalise labels
+            meta2['Active'] = meta2['Active'].astype(str).str.strip().str.lower()
 
-        # drop control rows
-        n_controls = (meta2['Active'] == 'na').sum()
-        meta2 = meta2[meta2['Active'] != 'na'].copy()
+            # drop control rows
+            n_controls = (meta2['Active'] == 'na').sum()
+            meta2 = meta2[meta2['Active'] != 'na'].copy()
 
-        # map 'Active' column to numeric classes
-        def map_active(value):
-            if value == 'active':
-                return 1
-            elif value == 'inactive':
-                return 0
-            return None # unknown / unsupported label
+            # map 'Active' column to numeric classes
+            def map_active(value):
+                if value == 'active':
+                    return 1
+                elif value == 'inactive':
+                    return 0
+                return None # unknown / unsupported label
         
-        meta2['activity_label'] = meta2['Active'].apply(map_active)
+            meta2['activity_label'] = meta2['Active'].apply(map_active)
 
-        # drop rows where activity could not be interpreted
-        n_drop_label = meta2['activity_label'].isna().sum()
-        meta3 = meta2.dropna(subset=["activity_label"]).copy()
-        meta3["activity_label"] = meta3["activity_label"].astype(int)
+            # drop rows where activity could not be interpreted
+            n_drop_label = meta2['activity_label'].isna().sum()
+            meta3 = meta2.dropna(subset=["activity_label"]).copy()
+            meta3["activity_label"] = meta3["activity_label"].astype(int)
 
-        meta = meta3
+            meta = meta3
+
+        else:
+            # blind external inference path
+            meta2 = meta.dropna(subset=['Mask Name Anon', 'Control Name Anon']).copy()
+            n_drop_missing = n_csv_total - len(meta2)
+            n_controls = 0
+            n_drop_label = 0
+            meta2['activity_label'] = -1    # label unavailable 
+            meta = meta2
         
         # log once
-        if role=='train':
+        if role in {'train', 'external'}:
             logging.info(
                 f'Metadata CSV: total rows={n_csv_total} | '
                 f'dropped missing fields={n_drop_missing} | '
@@ -153,7 +165,7 @@ class ImagineExportPairs(Dataset):
         dropped = missing_m_count + missing_c_count + missing_both_count
 
         # log once
-        if dropped and role=='train':
+        if dropped and role in {'train', 'external'}:
             logging.warning(
                 f'Export File: Dropped {dropped} rows that could not form valid pairs '
                 f'(missing lesion={missing_m_count}, missing control={missing_c_count}, missing both={missing_both_count}).'
@@ -170,6 +182,12 @@ class ImagineExportPairs(Dataset):
         
         if len(all_pairs) == 0:
             raise RuntimeError("No valid (lesion, control) pairs found after filtering for existing cube files.")
+
+        # skip set splitting if using external test set
+        if role == 'external':
+            self.ids = all_pairs
+            logging.info(f'ImagineExportPairs | subset=external | pairs={len(self.ids)} | root={self.root}')
+            return
 
         # 4) SET SPLITTING - hold out stratified test set once, run stratified k-fold split on remaining train/val pool
         
@@ -216,8 +234,11 @@ class ImagineExportPairs(Dataset):
             self.ids = val_pairs
         elif role=='test':
             self.ids = test_pairs
+        elif role=='external':
+            self.ids = all_pairs
+
         else:
-            raise ValueError("Invalid role, expected 'train', 'val' or 'test'.")
+            raise ValueError("Invalid role, expected 'train', 'val', 'test' or 'external'.")
 
         logging.info(
             f"ImagineExportPairs | subset={role} | k={kfold_k} | fold={fold_idx} | "

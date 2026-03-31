@@ -98,19 +98,24 @@ def evaluate(model, loader, device, amp=False, meta_lookup=None, severity_cols=N
             # extract probabilities for each class
             p0 = float(p[0].item())
             p1 = float(p[1].item())
+            
+            # external test set may not contain labels
+            if y_true_i in (0, 1):
+                # determine correctness
+                correct = int(y_true_i == y_pred_i)
 
-            # determine correctness
-            correct = int(y_true_i == y_pred_i)
-
-            # determine confusion matrix category
-            if y_true_i == 1 and y_pred_i == 1:
-                confusion_type = 'TP'
-            elif y_true_i == 0 and y_pred_i == 0:
-                confusion_type = 'TN'
-            elif y_true_i == 0 and y_pred_i == 1:
-                confusion_type = 'FP'
+                # determine confusion matrix category
+                if y_true_i == 1 and y_pred_i == 1:
+                    confusion_type = 'TP'
+                elif y_true_i == 0 and y_pred_i == 0:
+                    confusion_type = 'TN'
+                elif y_true_i == 0 and y_pred_i == 1:
+                    confusion_type = 'FP'
+                else:
+                    confusion_type = 'FN'
             else:
-                confusion_type = 'FN'
+                correct = None
+                confusion_type = 'NA'
             
             # dict representing the prediction
             row = {
@@ -133,55 +138,72 @@ def evaluate(model, loader, device, amp=False, meta_lookup=None, severity_cols=N
 
             rows.append(row)
 
-    # build arrays from per-sample rows
-    y_true = np.array([r['y_true'] for r in rows], dtype=np.int64)  # ground truth class
-    y_pred = np.array([r['pred_class'] for r in rows], dtype=np.int64)  # predicted class label
-    # continuous scores
-    y_score = np.array([r['prob_class1'] for r in rows], dtype=np.float32)
+    labeled_rows = [r for r in rows if r['y_true'] in (0, 1)]
+    if labeled_rows:
+        # build arrays from per-sample rows
+        y_true = np.array([r['y_true'] for r in rows], dtype=np.int64)  # ground truth class
+        y_pred = np.array([r['pred_class'] for r in rows], dtype=np.int64)  # predicted class label
+        # continuous scores
+        y_score = np.array([r['prob_class1'] for r in rows], dtype=np.float32)
 
-    # number of samples evaluated
-    n = int(y_true.size)
+        # number of samples evaluated
+        n = int(y_true.size)
 
-    # confusion matrix for binary classes [0,1]
-    if n:
-        cm = confusion_matrix(y_true, y_pred, labels=[0,1])
+        # confusion matrix for binary classes [0,1]
+        if n:
+            cm = confusion_matrix(y_true, y_pred, labels=[0,1])
+        else:
+            cm = np.zeros((2, 2), dtype=int)
+
+        if cm.size == 4:
+            tn, fp, fn, tp = cm.ravel()
+        else:
+            tn = fp = fn = tp = 0
+
+        # classification metrics
+        accuracy = accuracy_score(y_true, y_pred) if n else 0.0
+        balanced_acc = balanced_accuracy_score(y_true, y_pred) if n else 0.0
+        recall = recall_score(y_true, y_pred, pos_label=1, zero_division=0) if n else 0.0
+        precision = precision_score(y_true, y_pred, pos_label=1, zero_division=0) if n else 0.0
+        f1 = f1_score(y_true, y_pred, pos_label=1, zero_division=0) if n else 0.0
+
+        # compute specificity, not provided in sklearn for binary
+        if (tn + fp) > 0:
+            specificity = float(tn / (tn + fp))
+        else:
+            specificity = 0.0
+
+        # area under roc, only if both classes exist
+        auroc = float('nan')
+        if n > 0 and (np.unique(y_true).size == 2):
+            auroc = float(roc_auc_score(y_true, y_score))
+
+        metrics = {
+            'accuracy' : float(accuracy),
+            'balanced_acc': float(balanced_acc),
+            'auroc': float(auroc),
+            'tp': int(tp), 'tn': int(tn), 'fp': int(fp), 'fn': int(fn),
+            'recall': float(recall),
+            'precision': float(precision),
+            'specificity': float(specificity),
+            'f1' : float(f1),
+            'n': int(n),
+            'has_labels': True
+        }
+
     else:
-        cm = np.zeros((2, 2), dtype=int)
-
-    if cm.size == 4:
-        tn, fp, fn, tp = cm.ravel()
-    else:
-        tn = fp = fn = tp = 0
-
-    # classification metrics
-    accuracy = accuracy_score(y_true, y_pred) if n else 0.0
-    balanced_acc = balanced_accuracy_score(y_true, y_pred) if n else 0.0
-    recall = recall_score(y_true, y_pred, pos_label=1, zero_division=0) if n else 0.0
-    precision = precision_score(y_true, y_pred, pos_label=1, zero_division=0) if n else 0.0
-    f1 = f1_score(y_true, y_pred, pos_label=1, zero_division=0) if n else 0.0
-
-    # compute specificity, not provided in sklearn for binary
-    if (tn + fp) > 0:
-        specificity = float(tn / (tn + fp))
-    else:
-        specificity = 0.0
-
-    # area under roc, only if both classes exist
-    auroc = float('nan')
-    if n > 0 and (np.unique(y_true).size == 2):
-        auroc = float(roc_auc_score(y_true, y_score))
-
-    metrics = {
-        'accuracy' : float(accuracy),
-        'balanced_acc': float(balanced_acc),
-        'auroc': float(auroc),
-        'tp': int(tp), 'tn': int(tn), 'fp': int(fp), 'fn': int(fn),
-        'recall': float(recall),
-        'precision': float(precision),
-        'specificity': float(specificity),
-        'f1' : float(f1),
-        'n': int(n)
-    }
+        metrics = {
+            'accuracy' : float('nan'),
+            'balanced_acc': float('nan'),
+            'auroc': float('nan'),
+            'tp': 0, 'tn': 0, 'fp': 0, 'fn': 0,
+            'recall': float('nan'),
+            'precision': float('nan'),
+            'specificity': float('nan'),
+            'f1' : float('nan'),
+            'n': 0,
+            'has_labels': False
+        }
 
     return metrics, rows
 
@@ -214,7 +236,7 @@ def main():
     p.add_argument('--kfold-k', type=int, default=5, help='Number of folds')
     p.add_argument('--fold-idx', type=int, default=0, help='Which fold to use as validation (0..k-1)')
     p.add_argument('--seed', type=int, default=2025, help='Seed for deterministic fold split')
-    p.add_argument('--subset', choices=['val', 'test'], default='test', help='Which split to evaluate')
+    p.add_argument('--subset', choices=['val', 'test', 'external'], default='test', help='Which split to evaluate')
 
     p.add_argument('--band-mode', choices=['full', 'lower_half', 'upper_half', 'upper_q1', 'upper_q2'], default='full')
 
@@ -247,27 +269,37 @@ def main():
     model.load_state_dict(state_dict)
 
     # build metadata lookup
+    meta_lookup = None
+    severity_cols = None
+
     meta_csv_path = Path(args.dir_export) / args.csv_name
-    meta_lookup, severity_cols = build_metadata_lookup(meta_csv_path)
+    try:
+        meta_lookup, severity_cols = build_metadata_lookup(meta_csv_path)
+    except Exception as e:
+        logging.warning(f'Metadata lookup unavailable: {e}')
 
     # evaluate metrics
     metrics, rows = evaluate(model, loader, device, amp=args.amp, meta_lookup=meta_lookup, severity_cols=severity_cols)
 
-    if np.isnan(metrics['auroc']):
-        auroc_str = "nan"
-    else:
-        auroc_str = f"{metrics['auroc']:.4f}"
+    if metrics.get('has_labels', False):
+        if np.isnan(metrics['auroc']):
+            auroc_str = 'nan'
+        else:
+            auroc_str = f"{metrics['auroc']:.4f}"
 
-    print(f'{args.subset.upper()}: accuracy {metrics['accuracy']:.4f} | balanced acc {metrics['balanced_acc']:.4f} | AUROC {auroc_str} '
-          f'\nrecall {metrics['recall']:.4f} | precision {metrics['precision']:.4f} | specificity {metrics['specificity']:.4f} | f1-score {metrics['f1']:.4f} '
-          f'\nTP {metrics['tp']}, TN {metrics['tn']}, FP {metrics['fp']}, FN {metrics['fn']} | Total {metrics['n']}')
+        print(f'{args.subset.upper()}: accuracy {metrics['accuracy']:.4f} | balanced acc {metrics['balanced_acc']:.4f} | AUROC {auroc_str} '
+              f'\nrecall {metrics['recall']:.4f} | precision {metrics['precision']:.4f} | specificity {metrics['specificity']:.4f} | f1-score {metrics['f1']:.4f} '
+              f'\nTP {metrics['tp']}, TN {metrics['tn']}, FP {metrics['fp']}, FN {metrics['fn']} | Total {metrics['n']}')
+    else:
+        print(f'{args.subset.upper()}: prediction generated successfully '
+              f'(labels not available, classification metrics not computed)')
 
     # save CSV
     out_dir=Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
     if args.out_name is None:
-        out_csv = out_dir / f'fold_{args.fold_idx}_{args.band_mode}_predictions_{args.subset}.csv'
+        out_csv = out_dir / f'{args.band_mode}_predictions_{args.subset}.csv'
     else:
         out_csv = out_dir / args.out_name
 
