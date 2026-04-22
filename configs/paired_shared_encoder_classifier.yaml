@@ -1,11 +1,26 @@
+# Current training pipeline is controlled via CLI arguments,
+# this file is not automatically loaded.
+
 model:
   in_channels: 204
   num_classes: 2
   base: 32
+
 train:
   batch_size: 1
   epochs: 20
   lr: 1e-4
   weight_decay: 1e-4
-  device: "cuda"
-  save_dir: "outputs/runs/<run_id>/fold_<idx>/checkpoints/"
+  grad_clip: 1.0
+  amp: false
+
+data:
+  dir_export: data/export_FILENAME
+  csv_name: morphea_image_metadata.csv
+
+split:
+  mode: kfold  # kfold/lopo/final
+  kfold_k: 5
+  val_size: 0.15
+  split_seed: 2025
+  train_seed: 1

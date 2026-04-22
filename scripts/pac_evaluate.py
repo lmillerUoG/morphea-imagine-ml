@@ -59,10 +59,24 @@ def get_band_indices(band_mode):
         return list(range(0, 102))
     if band_mode == 'upper_half':
         return list(range(102, 204))
-    if band_mode == 'upper_q1':
-        return list(range(102, 153))
-    if band_mode == 'upper_q2':
-        return list(range(153, 204))
+    
+    if band_mode == '400_500':
+        return list(range(1, 36))   # 400.20 - 498.80 nm
+    
+    if band_mode == '500_570':
+        return list(range(36, 60))  # 501.72 - 569.12 nm
+    
+    if band_mode == '570_700':
+        return list(range(60, 104)) # 572.07 - 699.60 nm
+    
+    if band_mode == '700_800':
+        return list(range(104, 137)) #702.58 - 798.77nm
+    
+    if band_mode == '800_900':
+        return list(range(137, 170)) # 801.79 - 899.06 nm
+    
+    if band_mode == '900_1004':
+        return list(range(170, 204)) # 902.12 - 1003.58 nm
     raise ValueError(f'Unknown band_mode: {band_mode}')
 
 @torch.inference_mode()
@@ -141,10 +155,10 @@ def evaluate(model, loader, device, amp=False, meta_lookup=None, severity_cols=N
     labeled_rows = [r for r in rows if r['y_true'] in (0, 1)]
     if labeled_rows:
         # build arrays from per-sample rows
-        y_true = np.array([r['y_true'] for r in rows], dtype=np.int64)  # ground truth class
-        y_pred = np.array([r['pred_class'] for r in rows], dtype=np.int64)  # predicted class label
+        y_true = np.array([r['y_true'] for r in labeled_rows], dtype=np.int64)  # ground truth class
+        y_pred = np.array([r['pred_class'] for r in labeled_rows], dtype=np.int64)  # predicted class label
         # continuous scores
-        y_score = np.array([r['prob_class1'] for r in rows], dtype=np.float32)
+        y_score = np.array([r['prob_class1'] for r in labeled_rows], dtype=np.float32)
 
         # number of samples evaluated
         n = int(y_true.size)
@@ -234,11 +248,15 @@ def main():
     p.add_argument('--amp', action='store_true', default=False)
 
     p.add_argument('--kfold-k', type=int, default=5, help='Number of folds')
-    p.add_argument('--fold-idx', type=int, default=0, help='Which fold to use as validation (0..k-1)')
-    p.add_argument('--seed', type=int, default=2025, help='Seed for deterministic fold split')
+    p.add_argument('--fold-idx', type=int, default=0, help='Fold index for kfold mode (ignored in lopo mode)')
+    
+    p.add_argument('--split-mode', choices=['kfold', 'lopo'], default='kfold', help='Data splitting mode')
+    p.add_argument('--test-patients', type=str, default=None, help='Held-out patient ID for lopo mode')
+    p.add_argument('--val-size', type=float, default=0.15, help='Validation fraction from remaining non-test pool in lopo mode')
+    p.add_argument('--split_seed', type=int, default=2025, help='Seed for deterministic fold split')
     p.add_argument('--subset', choices=['val', 'test', 'external'], default='test', help='Which split to evaluate')
 
-    p.add_argument('--band-mode', choices=['full', 'lower_half', 'upper_half', 'upper_q1', 'upper_q2'], default='full')
+    p.add_argument('--band-mode', choices=['full', 'lower_half', 'upper_half', '400_500', '500_570', '570_700', '700_800', '800_900', '900_1004'], default='full')
 
     p.add_argument('--out-dir', type=str, default='outputs/preds', help='Directory to save predictions CSV')
     p.add_argument("--out-name", type=str, default=None, help='Optional custom CSV filename (default: predictions_<subset>.csv)')
@@ -246,12 +264,16 @@ def main():
 
     logging.basicConfig(level=logging.INFO, format='%(levelname)s: %(message)s')
 
+    if args.split_mode == 'lopo' and args.subset != 'external':
+        if args.test_patient is None:
+            raise ValueError('--test-patients is required when --split-mode lopo')
+        
     # build test set loader 
     band_indices = get_band_indices(args.band_mode)
 
     eval_transform = PairedCompose([PairedSelectBands(band_indices), PairedROICropResize(out_size=384, margin=0.05)])
 
-    dataset = ImagineExportPairs(root=args.dir_export, csv_name=args.csv_name, role=args.subset, kfold_k=args.kfold_k, fold_idx=args.fold_idx, seed=args.seed, transform=eval_transform)
+    dataset = ImagineExportPairs(root=args.dir_export, csv_name=args.csv_name, role=args.subset, kfold_k=args.kfold_k, fold_idx=args.fold_idx, split_seed=args.split_seed, transform=eval_transform, split_mode=args.split_mode, test_patient=args.test_patient, val_size=args.val_size)
     loader = DataLoader(dataset, batch_size=args.batch_size, shuffle=False, num_workers=args.num_workers, pin_memory=False) # pin memory can be enabled for faster GPU transfers
     
     # device & model
@@ -299,7 +321,12 @@ def main():
     out_dir.mkdir(parents=True, exist_ok=True)
 
     if args.out_name is None:
-        out_csv = out_dir / f'{args.band_mode}_predictions_{args.subset}.csv'
+        if args.subset == 'external':
+            out_csv = out_dir / f'external_{args.band_mode}.csv'
+        elif args.split_mode == 'kfold':
+            out_csv = out_dir / f'kfold_{args.band_mode}_split{args.split_seed}_fold{args.fold_idx}_{args.subset}.csv'
+        else:
+            out_csv = out_dir / f'lopo_{args.band_mode}_test-{args.test_patient}_split{args.split_seed}_{args.subset}.csv'
     else:
         out_csv = out_dir / args.out_name
 

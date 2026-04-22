@@ -36,6 +36,16 @@ BAND_GROUPS_8 = [
     list(range(175, 204))
 ]
 
+# biologically / spectrally meaningful groups across 204 bands
+BAND_GROUPS_6 = [
+    list(range(1, 36)),     # 400-498 nm
+    list(range(36, 60)),    # 501-569 nm
+    list(range(60, 104)),   # 572-699 nm
+    list(range(104, 137)),  # 702-798 nm
+    list(range(137, 170)),  #801-899 nm
+    list(range(170, 204))   # 902-1003 nm
+]
+
 BAND_GROUPS_2 = [
     list(range(0, 102)),
     list(range(102, 204))
@@ -53,6 +63,15 @@ GROUP_LABELS_8 = [
     'G6_125_149',
     'G7_150_174',
     'G8_175_203'
+]
+
+GROUP_LABELS_6 = [
+    '400_500',
+    '500_570',
+    '570_700',
+    '700_800',
+    '800_900',
+    '900_1004'
 ]
 
 GROUP_LABELS_2 = [
@@ -196,7 +215,7 @@ def main():
 
     p.add_argument('--kfold-k', type=int, default=5, help='Number of folds')
     p.add_argument('--fold-idx', type=int, default=0, help='Which fold to evaluate (0..k-1)')
-    p.add_argument('--seed', type=int, default=2025, help='Seed for deterministic fold split')
+    p.add_argument('--split_seed', type=int, default=2025, help='Seed for deterministic fold split')
     p.add_argument('--subset', choices=['val', 'test'], default='test', help='Which split to evaluate')
 
     p.add_argument('--out-dir', type=str, default='outputs/ablation', help='Directory to save ablation CSV')
@@ -208,7 +227,7 @@ def main():
     # build test set loader 
     eval_transform = PairedROICropResize(out_size=384, margin=0.05)
 
-    dataset = ImagineExportPairs(root=args.dir_export, csv_name=args.csv_name, role=args.subset, kfold_k=args.kfold_k, fold_idx=args.fold_idx, seed=args.seed, transform=eval_transform)
+    dataset = ImagineExportPairs(root=args.dir_export, csv_name=args.csv_name, role=args.subset, kfold_k=args.kfold_k, fold_idx=args.fold_idx, split_seed=args.split_seed, transform=eval_transform)
     loader = DataLoader(dataset, batch_size=args.batch_size, shuffle=False, num_workers=args.num_workers, pin_memory=False) # pin memory can be enabled for faster GPU transfers
     
     # device & model
@@ -233,7 +252,7 @@ def main():
     results = []
 
     # loop through each spectral group
-    for label, bands in zip(GROUP_LABELS_2, BAND_GROUPS_2):
+    for label, bands in zip(GROUP_LABELS_6, BAND_GROUPS_6):
         for branch_mode in BRANCH_MODES:
 
             metrics = evaluate_with_ablation(model, loader, device, band_indices=bands, branch_mode=branch_mode)
@@ -302,7 +321,7 @@ def main():
     out_dir.mkdir(parents=True, exist_ok=True)
 
     if args.out_name is None:
-        out_csv = out_dir / f'fold_{args.fold_idx}_ablation.csv'
+        out_csv = out_dir / f'fold_{args.fold_idx}_splitseed_{args.split_seed}_ablation.csv'
     else:
         out_csv = out_dir / args.out_name
 

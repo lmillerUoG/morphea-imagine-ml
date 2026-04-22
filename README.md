@@ -1,5 +1,5 @@
 # EE5115 Thesis Project
-### Automated Classification of Dermatological Scars using Machine Learning
+### Automated Classification of Morphea Lesion Activity using Hyperspectral Imaging
 - **Author:** Liam Miller
 - **Supervisor:** Liam Kilmartin
 - **School of Medicine Collaborators:** Dr. Finn Krewer, Dr. Lisa Kiely
@@ -11,39 +11,52 @@
 ## Project Overview
 
 This repository contains the code and experiments for my EE5115 Masters Project, which investigates deep learning-based classification of morphea lesion activity using hyperspectral imaging (HSI).
-The primary task of this project is binary classification:
-- **Active vs inactive morphea lesions**, using paired hyperspectral lesion control data.
-A conventional U-Net segmentation model is included only as an initial architectural and downsampling baseline, replicated to validate preprocessing, optimisation and training stability. 
-Hyperspectral imaging provides detailed spectral reflectance information across **204 wavelength bands** which allows analysis of subtle tissue differences that are not visible in standard RGB imaging. For the classification task, each morphea lesion is paired with a matched healthy region to allow the model to learn relative spectral differences between diseased and healthy tissue.
 
-The project began by replicating a working U-Net segmentation baseline model from an open-source implementation ([milesial/Pytorch-UNet](https://github.com/milesial/Pytorch-UNet)). Building on this foundation, the project introduces a **Paired Activity Classifier** that:
-- operates on paired lesion-control hyperspectral cubes.
-- uses shared encoder weights.
-- performs late feature fusion.
-- outputs global lesion activity prediction.
+Morphea is a rare inflammatory skin condition where **disease activity is difficult to assess clinically**. The project is conducted as part of the **IMAGINE Study**, which aims to develop **non-invasive, objective measures of disease activity**.
+
+### Task Definition
+Binary classification:
+- Class 0: Inactive lesion
+- Class 1: Active lesion
+
+Each sample consists of **paired hyperspectral input**:
+- Morphea lesion region
+- Matched healthy control region
+
+### Key Contribution
+This project introduces a **Paired Activity Classifier (PAC)**:
+- Learns **relative spectral differences** between lesion and healthy tissue
+- Uses **shared encoder weights** (Siamese architecture)
+- Applies **masked feature pooling** to focus only on valid tissue regions
+- Performs **late feature fusion** by concatenating lesion, control and absolute difference feature vectors
+
+This design reduces:
+- patient-specific bias
+- lighting variation
+- absolute reflectance dependence
+
+### Why Hyperspectral Imaging?
+Hyperspectral imaging captures reflectance across **204 wavelength bands (~400-1000 nm)**, this enables detection of subtle physiological differences:
+- haemoglobin variation
+- tissue oxygenation
+- fibrosis related changes
+Prior work in the IMAGINE study has shown measurable differences in visible spectrum and additional signal in infrared range.
+
+### Baseline Architecture (Reference Only)
+A **U-Net** segmentation model *([milesial/Pytorch-UNet](https://github.com/milesial/Pytorch-UNet))* was initially replicated to validate preprocessing pipeline and provide an architectural baseline. This model is not used for final classification, but informed the encoder design.
 
 ---
 
-## Baseline Architecture (Segmentation - Reference Only)
+## Paired Activity Classifier (PAC)
 
-The baseline model was a **U-Net** architecture *(Ronneberger et al., 2015)*, consisting of:
-- **Encoder (Downsampling path)**: series of convolutional and pooling layers that capture semantic features
-- **Decoder (Upsampling path)**: mirror structure with skip connections that restore spatial detail
-- **Output layer**: 1x1 convolution that outputs a per-pixel class probability map
+<p align="center">
+  <img src="assets/pac_architecture.png" width="900"/>
+</p>
+<p align="center"><em>
+Figure: Paired Activity Classifier (PAC). Lesion and control cubes are processed through a shared encoder, followed by late feature fusion and a small MLP classifiction head
+</em></p>
 
----
-
-## Paired Activity Classifier Architecture
-The Paired Activity Classifier (PAC) is the core model of this project designed for binary classification of morphea lesion activity using paired hyperspectral inputs.
-
-**Forward Pass**:
-### Input Structure
-Each training sample consists of a **paired hyperspectral input**:
-- **Lesion cube**: morphea lesion region
-- **Control cube**: matched healthy skin region
-
-Using lesion-control pairs allows the model to focus on **relavtive spectral differences** between diseased and healthy tissue rather than absolute spectral values.
-
+### Input Format
 Each cube is represented as a tensor:
 ```
 (B, C, H, W)
@@ -54,17 +67,14 @@ where:
 - **H, W** = spatial dimensions
 
 ### Shared Encoder
-Lesion and control cubes are processed using **two branches of the same encoder network with shared weights**.
-The encoder is inspired by the U-Net contracting path but redesigned to better handle hyperspectral data.
 
-Each encoder stage consists of:
+Both lesion and control cubes pass through the **same encoder**:
+- **Spectral stem layer** first reduces dimensionality
 - **1x1 convolution** for spectral channel mixing
 - **3x3 convolution** for spatial feature extraction
 - **Group Normalisation**
 - **ReLU activation**
-- **Maxpool2d downsampling**
-
-An additional **spectral stem layer (1x1 conv)** first reduces dimensionality of the 204 spectral bands.
+- **Maxpooling**
 
 ### Feature Fusion
 After encoding, the final feature maps from both branches are converted to feature vectors using **masked spatial pooling**.
@@ -82,40 +92,41 @@ v_cat = [vm, vc, |vm - vc|]
 ### Classification Head
 The fused feature vector is passed through a small **multi-layer perceptron (MLP)** classifier:
 
-1. Fully connected layer
-2. ReLU activation
-3. Dropout regularisation
-4. Final linear layer producing logits for two classes
-
-- **Class 0**: inactive morphea
-- **Class 1**: active morphea
-
-
-Unlike U-Net segmentation models, PAC **does not contain a decoder or pixel-wise output**.
-The model performs **global classification of the lesion-control pair**.
+- Linear
+- ReLU activation
+- Dropout regularisation
+- Final linear layer producing logits for two classes:
+  - **Class 0**: inactive morphea
+  - **Class 1**: active morphea
 
 ---
 
-## Training Objective and Backpropagation
-The model is trained using **weighted cross-entropy loss** to account for class imbalance.
-Training steps:
-1. Paired forward pass through shared encoder
-2. Masked spatial pooling of encoded lesion and control features
-3. Feature fusion using concatenation of lesion, control and difference vectors
-4. Classification using an MLP head
-5. Loss computation
-6. Backpropagation through:
-   - classification head
-   - fusion layer
-   - shared encoder
-7. Gradient clipping for stability
-8. Optimiser update
+## Training
 
-Optimiser details:
-- **AdamW optimiser**
-- Weight decay regularisation
-- **ReduceLROnPlateau scheduler** monitoring validation AUROC
-  - (fallback to balanced accuracy if AUROC is undefined)
+### Loss
+- **Weighted Cross-Entropy** to handle class imbalance
+
+### Optimisation
+- AdamW
+- Weight decay
+- Gradient clipping
+- ReduceLROnPlateau (monitoring AUROC)
+
+### Training Pipeline
+1. Paired forward pass
+2. Masked pooling
+3. Feature fusion
+4. Classification
+5. Backpropagation
+
+### Dataset & Pairing Strategy
+- Each lesion paired with matched healthy skin
+- Controls anatomically matched
+- Reduces inter-patient variability
+
+Supports:
+- **K-Fold cross-validation**
+- **Leave-One-Patient-Out (LOPO)**
 
 ---
 
@@ -139,6 +150,7 @@ morphea-imaging-ml/
 +---scripts/
 |   |---pac_train.py
 |   |---pac_evaluate.py
+|   |---pac_spectral_ablation.py
 |   \---utils/
 |           debug_viz.py
 |
@@ -187,41 +199,68 @@ These cubes are generated during a processing stage using dermatologist provided
 
 ## Training the Model
 
-To train the Paired Activity Classifier for morphea activity classification:
+### Standard Training (K-Fold)
 ```bash
 python scripts/pac_train.py \
     --epochs 20 \
     --batch-size 1 \
     --learning-rate 1e-4 \
-    --in-channels 204 \
-    --classes 2 \
-    --dir-export data/export_miller \
-    --csv-name morphea_image_metadata_anon.csv \
-    --kfold-k 5 \
-    --seed 2025
+    --dir-export data/export_filename \
+    --csv-name morphea_image_metadata.csv \
+    --split_mode kfold \
+    --kfold-k 5 
 ```
 
-Arguments
-- `--epochs`: Number of training epochs
-- `--batch-size`: Mini-batch size
-- `--learning-rate`: Optimiser learning rate
-- `--in-channels`: Number of hyperspectral bands (default:204)
-- `--classes`: Output classes (2=active/inactive)
-- `--dir-export`: Directory containing exported lesion-control hyperspectral cubes
-- `--csv-name`: Metadata CSV linking lesion and control cubes with activity labels
-- `--amp`: Enable mixed precision (recommended for GPU)
-- `--kfold-k`: Number of folds used for cross-validation
-- `--seed:`Random seed for deterministic fold splitting
-
-During training, the model learns a **shared-weight encoder** for lesion and control cubes, performs **vector feature fusion using lesion, control and absolute difference representations**, followed by a **small MLP classification head**.
-Model checkpoints are saved after each epoch to:
+### Leave-One-Patient-Out (LOPO)
 ```bash
-outputs/runs/<run_id>/fold_<idx>/checkpoints/
+python scripts/pac_train.py \
+    --epochs 20 \
+    --batch-size 1 \
+    --learning-rate 1e-4 \
+    --dir-export data/export_filename \
+    --csv-name morphea_image_metadata.csv \
+    --split_mode lopo \
+    --test-patients **PATIENT ID(S)** \
+    --val-size 0.15 \
+    --n-splits-per-patient 5
 ```
+
+### Final Training Run
+```bash
+python scripts/pac_train.py \
+    --epochs 20 \
+    --batch-size 1 \
+    --learning-rate 1e-4 \
+    --dir-export data/export_filename \
+    --csv-name morphea_image_metadata.csv \
+    --split_mode final \
+    --val-size 0.15 
+```
+
+### Arguments
+- `--epochs`: number of training epochs
+- `--batch-size`: mini-batch size
+- `--learning-rate`: optimiser learning rate
+- `--dir-export`: directory containing exported lesion-control hyperspectral cubes
+- `--csv-name`: metadata CSV linking lesion and control cubes with activity labels
+- `--split_mode`: data splitting mode
+- `--kfold-k`: Number of folds used for cross-validation
+- `--test-patients`: held-out patient IDs for LOPO mode
+- `--n-splits-per-patient`: number of repeated validation splits per held-out patient in LOPO mode 
+- `--split_seed:`: seed for deterministic dataset splitting
+- `--train_seed`: seed for training randomness
+- `--band-mode`: spectral subset to use
+- `--amp`: enable mixed precision (recommended for GPU)
+- `--weight-decay`: AdamW weight decay
+- `--grad-clip`: gradient clipping max norm
+- `--out-root`: root directory for training outputs
+
+
+
 
 ---
 
-## Evaluation Metrics
+## Evaluation
 
 Model performance is evaluated using classification metrics, computed on the validation or test split:
 - Accuracy
@@ -232,33 +271,87 @@ Model performance is evaluated using classification metrics, computed on the val
 - Specificity
 - F1-score
 - Confusion matrix counts (TP, TN, FP, FN)
-- 
-Evaluation is performed using:
+
+### Standard evaluation
 ```bash
 python scripts/pac_evaluate.py \
     --ckpt outputs/runs/<run_id>/fold_<fold-idx>/checkpoints/best.pth \
-    --dir-export data/export_miller \
-    --csv-name morphea_image_metadata_anon.csv \
-    --in-channels 204 \
-    --classes 2 \
-    --batch-size 1
+    --dir-export data/export_filename \
+    --csv-name morphea_image_metadata.csv \
+    --split_mode kfold \
+    --fold-idx 0 \
+    --kfold-k 5 \
+    --batch-size 1 \
+    --subset test
 ```
-Metrics are reported to the console and are designed to account for **class imbalance**, which is common in small medical datasets.
 
-
-**Output**:
-Predictions are written to:
+### LOPO Test EVALUATION
 ```bash
-outputs/preds/fold_<fold-idx>_predictions_val.csv
+python scripts/pac_evaluate.py \
+ --ckpt outputs/runs/<run_id>/test_gp003__splitseed_2025/checkpoints/best.pth \
+    --dir-export data/export_filename \
+    --csv-name EXTERNAL_morphea_image_metadata.csv \
+    --split_mode lopo \
+    --test-patients **PATIENT ID(S) \
+    --val-size 0.15 \
+    --batch-size 1 \
+    --subset test
 ```
-Each row corresponds to one lesion–control pair and contains:
-- **pair_id**: Anonymised lesion identifier
-- **y_true**: ground truth activity label
-- **prob_class0**: Predicted probability for inactive class
-- **prob_class1**: Predicted probability for active class
-- **pred_class**: Final predicted class label (0 or 1)
 
+### EXTERNAL EVALUATION
+```bash
+python scripts/pac_evaluate.py \
+    --ckpt outputs/runs/<run_id>/fold_<fold-idx>/checkpoints/best.pth \
+    --dir-export data/export_filename \
+    --csv-name EXTERNAL_morphea_image_metadata.csv \
+    --batch-size 1 \
+    --subset external
+```
+
+## Spectral Ablation
+Inference-time spectral ablation experiments
+```bash
+python scripts/pac_spectral_ablation.py \
+    --ckpt outputs/runs/<run_id>/fold_<fold-idx>/checkpoints/best.pth \
+    --dir-export data/export_filename \
+    --csv-name morphea_image_metadata.csv \
+    --fold-idx 0 \
+    --kfold-k 5 \
+    --batch-size 1 \
+    --subset test
+```
+
+## Visualisation
+Debug RGB projections of encoder feature maps and transformations:
+```bash
+python scripts/debugging/debug_viz.py \
+    --ckpt outputs/runs/<run_id>/fold_<fold-idx>/checkpoints/best.pth \
+    --dir-export data/export_filename \
+    --csv-name EXTERNAL_morphea_image_metadata.csv \
+    --n-samples 10 \
+    --out-root outputs/visuals \
+    --use-transform \
+    --use-model
+
+```
 ---
+
+## Outputs
+
+### Training
+```bash
+outputs/runs/<run_id>/
+```
+
+### Predictions
+```bash
+outputs/preds/
+```
+
+### Visualisations
+```bash
+outputs/visuals/
+```
 
 ## Dependencies
 
@@ -266,8 +359,7 @@ Core libraries:
 - torch >= 1.13
 - torchvision
 - numpy
-- Pillow
-- tqdm
+- scikit-learn
 - matplotlib
 
 
@@ -284,5 +376,6 @@ All modifications, dataset integrations and experimental components were develop
 ---
 
 ## References
+- Bennett M. et al. (2024). *The IMAGINE Study: Imaging Morphea -Advancements for DiaGnosis and INtensive Evaluation*. Study Protocol, University College Cork.
 - Ronneberger O., Fisher P. & Brox T. (2015). *U-Net: Convolutional Networks for Biomedical Image Segmentation*. MICCAI.
 - Milesial (2019). *Pytorch-UNet*. GitHub Repository.

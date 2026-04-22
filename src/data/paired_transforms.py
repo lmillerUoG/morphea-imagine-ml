@@ -40,7 +40,7 @@ class PairedROICropResize:
     """
     Crop lesion and control cubes into their own ROIs, then apply a shared pair-wise 
     scaling rule based on the larger ROI side and return centered outputs of size (out_size, out_size).
-    Masks are cropped and tranformed alongside cubes
+    Masks are cropped and transformed alongside cubes
     """
     def __init__(self, out_size=384, margin=0.05, max_up=2.0):
         self.out_size = out_size
@@ -163,7 +163,7 @@ class PairedROICropResize:
         C, H, W = x_crop.shape
         T = self.out_size
 
-        # paste into side_pair x side_pair canvas si both branches share spatial scaling basis
+        # paste into side_pair x side_pair canvas so both branches share spatial scaling basis
         x_sp = x_crop.new_zeros((C, side_pair, side_pair))
 
         yy = (side_pair - H) // 2
@@ -177,7 +177,8 @@ class PairedROICropResize:
             mask_sp = None
 
         if side_pair == T:
-            x_sp = x_sp * mask_sp
+            if mask_sp is not None:
+                x_sp = x_sp * mask_sp
             return x_sp, mask_sp
 
         if side_pair > T:

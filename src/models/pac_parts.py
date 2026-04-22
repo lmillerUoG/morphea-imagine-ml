@@ -31,11 +31,11 @@ class Down(nn.Module):
     def __init__(self, in_channels, out_channels):
         super().__init__()
         self.pool= nn.MaxPool2d(kernel_size=2, stride=2)
-        self.doubleConv = DoubleConv(in_channels, out_channels)
+        self.double_conv = DoubleConv(in_channels, out_channels)
 
     def forward(self, x):
         x = self.pool(x)
-        x = self.doubleConv(x)
+        x = self.double_conv(x)
         return x
     
 class TwinFusion(nn.Module):
@@ -44,11 +44,7 @@ class TwinFusion(nn.Module):
     then concatenation of lesion, control and abs difference vectors
     """
     def __init__(self):
-        super().__init__()
-        self.gap = nn.AdaptiveAvgPool2d((1, 1))
-
-    def pool(self, x):
-        return self.gap(x).flatten(1)   # (B, C)        
+        super().__init__()  
     
     def masked_pool(self, x, mask):
         """Apply foreground mask before averaging"""

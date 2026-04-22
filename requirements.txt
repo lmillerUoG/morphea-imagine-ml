@@ -5,7 +5,4 @@ Pillow>=9.0.0
 tqdm>=4.64.0
 matplotlib>=3.5.0
 scikit-learn>=1.1.0
-scikit-image>=0.22
-jupyterlab
 pandas>=2.0
-imageio>=2.31
