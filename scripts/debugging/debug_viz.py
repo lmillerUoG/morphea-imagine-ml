@@ -94,8 +94,8 @@ def main(args):
             plt.imsave(path, rgb_hwc.detach().cpu().numpy())
 
         ## raw
-        save_rgb(hsi_to_rgb(xm), out_dir / f'{pair_id}_xm_raw.png')
-        save_rgb(hsi_to_rgb(xc), out_dir / f'{pair_id}_xc_raw.png')
+        save_rgb(hsi_to_rgb(xm), out_dir / f"{pair_id}_xm_raw.png")
+        save_rgb(hsi_to_rgb(xc), out_dir / f"{pair_id}_xc_raw.png")
 
         ## transform
         if ds_tf is not None:
@@ -105,8 +105,8 @@ def main(args):
             mm_t = tf['mask_m']
             mc_t = tf['mask_c']
 
-            save_rgb(hsi_to_rgb(xm_t), out_dir / f'{pair_id}_xm_tf.png')
-            save_rgb(hsi_to_rgb(xc_t), out_dir / f'{pair_id}_xc_tf.png')
+            save_rgb(hsi_to_rgb(xm_t), out_dir / f"{pair_id}_xm_tf.png")
+            save_rgb(hsi_to_rgb(xc_t), out_dir / f"{pair_id}_xc_tf.png")
         else:
             xm_t, xc_t = xm, xc
             mm_t, mc_t = mm, mc
@@ -134,22 +134,22 @@ def main(args):
                 grey = hsi_to_grey(grey_f[0])
                 plt.imsave(path, grey.detach().cpu().numpy(), cmap='gray')
 
-            save_grey(fm, out_dir / f'{pair_id}_xm_feat.png')
-            save_grey(fc, out_dir / f'{pair_id}_xc_feat.png')
+            save_grey(fm, out_dir / f"{pair_id}_xm_feat.png")
+            save_grey(fc, out_dir / f"{pair_id}_xc_feat.png")
 
             # diff map at feature-map level
             diff_map = torch.abs(fm -fc)
 
-            save_grey(diff_map, out_dir / f'{pair_id}_feat_diff.png')
+            save_grey(diff_map, out_dir / f"{pair_id}_feat_diff.png")
 
-            with open(out_dir / f'{pair_id}_vectors.txt', 'w') as f:
-                f.write(f'pair_id: {pair_id}\n')
-                f.write(f'vm shape: {tuple(vm.shape)}\n')
-                f.write(f'vc shape: {tuple(vc.shape)}\n')
-                f.write(f'vd shape: {tuple(vd.shape)}\n')
-                f.write(f'vm mean: {vm.mean().item():.6f}\n')
-                f.write(f'vc mean: {vc.mean().item():.6f}\n')
-                f.write(f'vd mean: {vd.mean().item():.6f}\n')
+            with open(out_dir / f"{pair_id}_vectors.txt", 'w') as f:
+                f.write(f"pair_id: {pair_id}\n")
+                f.write(f"vm shape: {tuple(vm.shape)}\n")
+                f.write(f"vc shape: {tuple(vc.shape)}\n")
+                f.write(f"vd shape: {tuple(vd.shape)}\n")
+                f.write(f"vm mean: {vm.mean().item():.6f}\n")
+                f.write(f"vc mean: {vc.mean().item():.6f}\n")
+                f.write(f"vd mean: {vd.mean().item():.6f}\n")
 
     print('Saved to:', out_dir)
 

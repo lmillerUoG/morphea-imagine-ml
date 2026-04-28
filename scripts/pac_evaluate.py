@@ -77,7 +77,7 @@ def get_band_indices(band_mode):
     
     if band_mode == '900_1004':
         return list(range(170, 204)) # 902.12 - 1003.58 nm
-    raise ValueError(f'Unknown band_mode: {band_mode}')
+    raise ValueError(f"Unknown band_mode: {band_mode}")
 
 @torch.inference_mode()
 def evaluate(model, loader, device, amp=False, meta_lookup=None, severity_cols=None):
@@ -250,10 +250,10 @@ def main():
     p.add_argument('--kfold-k', type=int, default=5, help='Number of folds')
     p.add_argument('--fold-idx', type=int, default=0, help='Fold index for kfold mode (ignored in lopo mode)')
     
-    p.add_argument('--split-mode', choices=['kfold', 'lopo'], default='kfold', help='Data splitting mode')
-    p.add_argument('--test-patients', type=str, default=None, help='Held-out patient ID for lopo mode')
+    p.add_argument('--split-mode', choices=['kfold', 'lopo', 'final'], default='kfold', help='Data splitting mode')
+    p.add_argument('--test-patient', type=str, default=None, help='Held-out patient ID for lopo mode')
     p.add_argument('--val-size', type=float, default=0.15, help='Validation fraction from remaining non-test pool in lopo mode')
-    p.add_argument('--split_seed', type=int, default=2025, help='Seed for deterministic fold split')
+    p.add_argument('--split-seed', type=int, default=2025, help='Seed for deterministic fold split')
     p.add_argument('--subset', choices=['val', 'test', 'external'], default='test', help='Which split to evaluate')
 
     p.add_argument('--band-mode', choices=['full', 'lower_half', 'upper_half', '400_500', '500_570', '570_700', '700_800', '800_900', '900_1004'], default='full')
@@ -266,7 +266,7 @@ def main():
 
     if args.split_mode == 'lopo' and args.subset != 'external':
         if args.test_patient is None:
-            raise ValueError('--test-patients is required when --split-mode lopo')
+            raise ValueError('--test-patient is required when --split-mode lopo')
         
     # build test set loader 
     band_indices = get_band_indices(args.band_mode)
@@ -298,7 +298,7 @@ def main():
     try:
         meta_lookup, severity_cols = build_metadata_lookup(meta_csv_path)
     except Exception as e:
-        logging.warning(f'Metadata lookup unavailable: {e}')
+        logging.warning(f"Metadata lookup unavailable: {e}")
 
     # evaluate metrics
     metrics, rows = evaluate(model, loader, device, amp=args.amp, meta_lookup=meta_lookup, severity_cols=severity_cols)
@@ -309,12 +309,12 @@ def main():
         else:
             auroc_str = f"{metrics['auroc']:.4f}"
 
-        print(f'{args.subset.upper()}: accuracy {metrics['accuracy']:.4f} | balanced acc {metrics['balanced_acc']:.4f} | AUROC {auroc_str} '
-              f'\nrecall {metrics['recall']:.4f} | precision {metrics['precision']:.4f} | specificity {metrics['specificity']:.4f} | f1-score {metrics['f1']:.4f} '
-              f'\nTP {metrics['tp']}, TN {metrics['tn']}, FP {metrics['fp']}, FN {metrics['fn']} | Total {metrics['n']}')
+        print(f"{args.subset.upper()}: accuracy {metrics['accuracy']:.4f} | balanced acc {metrics['balanced_acc']:.4f} | AUROC {auroc_str} "
+              f"\nrecall {metrics['recall']:.4f} | precision {metrics['precision']:.4f} | specificity {metrics['specificity']:.4f} | f1-score {metrics['f1']:.4f} "
+              f"\nTP {metrics['tp']}, TN {metrics['tn']}, FP {metrics['fp']}, FN {metrics['fn']} | Total {metrics['n']}")
     else:
-        print(f'{args.subset.upper()}: prediction generated successfully '
-              f'(labels not available, classification metrics not computed)')
+        print(f"{args.subset.upper()}: prediction generated successfully "
+              f"(labels not available, classification metrics not computed)")
 
     # save CSV
     out_dir=Path(args.out_dir)
@@ -322,11 +322,11 @@ def main():
 
     if args.out_name is None:
         if args.subset == 'external':
-            out_csv = out_dir / f'external_{args.band_mode}.csv'
+            out_csv = out_dir / f"external_{args.band_mode}.csv"
         elif args.split_mode == 'kfold':
-            out_csv = out_dir / f'kfold_{args.band_mode}_split{args.split_seed}_fold{args.fold_idx}_{args.subset}.csv'
+            out_csv = out_dir / f"kfold_{args.band_mode}_split{args.split_seed}_fold{args.fold_idx}_{args.subset}.csv"
         else:
-            out_csv = out_dir / f'lopo_{args.band_mode}_test-{args.test_patient}_split{args.split_seed}_{args.subset}.csv'
+            out_csv = out_dir / f"lopo_{args.band_mode}_test-{args.test_patient}_split{args.split_seed}_{args.subset}.csv"
     else:
         out_csv = out_dir / args.out_name
 

@@ -66,7 +66,7 @@ def get_band_indices(band_mode):
         return list(range(170, 204)) # 902.12 - 1003.58 nm
 
     
-    raise ValueError(f'Unknown band_mode: {band_mode}')
+    raise ValueError(f"Unknown band_mode: {band_mode}")
 
 def append_metrics_row(csv_path, row):
     """Append one row of metrics to a csv file"""
@@ -116,35 +116,40 @@ def train_model(
     # build train/val/test datasets from anonymised export
     # build fold split once using base (role is irrelevant here, just used to trigger split logic)
     base = ImagineExportPairs(root=export_root, csv_name=csv_name, role='train', kfold_k=kfold_k, fold_idx=fold_idx, split_seed=split_seed, transform=None, split_mode=split_mode, test_patient=test_patient, val_size=val_size)
-    #training dataset for this fold (uses precomputed train pairs and augmentation)
-    train_set = ImagineExportPairs(root=export_root, csv_name=csv_name, role='train', kfold_k=kfold_k, fold_idx=fold_idx, split_seed=split_seed, transform=train_transform, pairs=base.train_pairs, split_mode=split_mode, test_patient=test_patient, val_size=val_size)
-    # val dataset for this fold (no random augmentation)
-    val_set = ImagineExportPairs(root=export_root, csv_name=csv_name, role='val', kfold_k=kfold_k, fold_idx=fold_idx, split_seed=split_seed, transform=eval_transform, pairs=base.val_pairs ,split_mode=split_mode, test_patient=test_patient, val_size=val_size)
-    # test dataset for this fold (evaluated once using checkpoint selected on val)
-    test_set = ImagineExportPairs(root=export_root, csv_name=csv_name, role='test', kfold_k=kfold_k, fold_idx=fold_idx, split_seed=split_seed, transform=eval_transform, pairs=base.test_pairs, split_mode=split_mode, test_patient=test_patient, val_size=val_size)
+    
+    # final mode trains on full dataset to prepare for external validation
+    if split_mode == 'final':
+        train_set = ImagineExportPairs(root=export_root, csv_name=csv_name, role='train', transform=train_transform, pairs=base.train_pairs, split_mode=split_mode)
+        val_set = None
+        test_set = None
+    else:
+        #training dataset for this fold (uses precomputed train pairs and augmentation)
+        train_set = ImagineExportPairs(root=export_root, csv_name=csv_name, role='train', kfold_k=kfold_k, fold_idx=fold_idx, split_seed=split_seed, transform=train_transform, pairs=base.train_pairs, split_mode=split_mode, test_patient=test_patient, val_size=val_size)
+        # val dataset for this fold (no random augmentation)
+        val_set = ImagineExportPairs(root=export_root, csv_name=csv_name, role='val', kfold_k=kfold_k, fold_idx=fold_idx, split_seed=split_seed, transform=eval_transform, pairs=base.val_pairs ,split_mode=split_mode, test_patient=test_patient, val_size=val_size)
+        # test dataset for this fold (evaluated once using checkpoint selected on val)
+        test_set = ImagineExportPairs(root=export_root, csv_name=csv_name, role='test', kfold_k=kfold_k, fold_idx=fold_idx, split_seed=split_seed, transform=eval_transform, pairs=base.test_pairs, split_mode=split_mode, test_patient=test_patient, val_size=val_size)
 
     # Dataloaders
     loader_args = dict(batch_size=batch_size, num_workers=2 if (device.type == "cuda") else 0, pin_memory=(device.type == "cuda")) 
     train_loader = DataLoader(train_set, shuffle=True, **loader_args) # shuffle for training data
-    val_loader = DataLoader(val_set, shuffle=False, drop_last=False, **loader_args)
-    test_loader = DataLoader(test_set, shuffle=False, drop_last=False, **loader_args)
+    val_loader = None if val_set is None else DataLoader(val_set, shuffle=False, drop_last=False, **loader_args)
+    test_loader = None if test_set is None else DataLoader(test_set, shuffle=False, drop_last=False, **loader_args)
 
     if split_mode not in {'kfold', 'lopo', 'final'}:
         raise ValueError(f"Unknown split_mode: {split_mode}, expected 'kfold', 'lopo' or 'final'.")
 
     if split_mode == 'kfold':
-        split_log = f'Fold:            {fold_idx}/{kfold_k - 1}'
+        split_log = f"Fold:            {fold_idx}/{kfold_k - 1}"
     elif split_mode == 'lopo':
         split_log = (
-            f'Held-out patient:  {test_patient}\n'
-            f'        Split seed:      {split_seed}\n'
-            f'        Val size:        {val_size}'
+            f"Held-out patient:  {test_patient}\n"
+            f"        Split seed:      {split_seed}\n"
+            f"        Val size:        {val_size}"
         )
     else:
         split_log = (
-            f'Final train/val split\n'
-            f'        Split seed:     {split_seed}\n'
-            f'        Val size:       {val_size}'
+            f"Final training on all labelled data\n"
         )
 
     logging.info(f'''Starting training (Paired Activity Classifier):
@@ -153,7 +158,6 @@ def train_model(
         Batch size:      {batch_size}
         Learning rate:   {learning_rate}
         Train size       {len(train_set)}
-        Val size:        {len(val_set)}
         Checkpoints:     {save_checkpoint}
         Device:          {device.type}
         Mixed Precision: {amp}
@@ -188,11 +192,11 @@ def train_model(
     run_dir = Path(run_dir)
 
     if split_mode == 'kfold':
-        fold_dir = run_dir / f'fold_{fold_idx}'
+        fold_dir = run_dir / f"fold_{fold_idx}"
     elif split_mode == 'lopo':
-        fold_dir = run_dir / f'test_{test_patient}__splitseed_{split_seed}'
+        fold_dir = run_dir / f"test_{test_patient}__splitseed_{split_seed}"
     else:
-        fold_dir = run_dir / f'final__splitseed_{split_seed}'
+        fold_dir = run_dir / f"final__splitseed_{split_seed}"
     fold_dir.mkdir(parents=True, exist_ok=True)
 
     fold_info = {
@@ -202,8 +206,8 @@ def train_model(
         'kfold_k': kfold_k,
         'sizes': {
             'train': len(train_set),
-            'val': len(val_set),
-            'test': len(test_set)
+            'val': 0 if val_set is None else len(val_set),
+            'test': 0 if test_set is None else len(test_set)
         }
     }
 
@@ -221,7 +225,7 @@ def train_model(
     else:
         fold_info.update({
             'split_mode': 'final',
-            'val_size': val_size,
+            'val_size': None,
             'dataset_split_info': base.split_info
         })
 
@@ -243,7 +247,7 @@ def train_model(
         epoch_acc = 0.0     # accumulate accuracy over epoch
         seen = 0            # samples processed
 
-        with tqdm(total=len(train_set), desc=f'Epoch {epoch}/{epochs}', unit='pair') as pbar:
+        with tqdm(total=len(train_set), desc=f"Epoch {epoch}/{epochs}", unit='pair') as pbar:
             for batch in train_loader:
                 # fetch paired inputs from dataset
                 xm = batch['xm']   # lesion cube (B, 204, 512, 512)
@@ -288,7 +292,24 @@ def train_model(
         # end-of-epoch averages
         epoch_loss /= max(seen, 1)
         epoch_acc /= max(seen, 1)
-        logging.info(f'Epoch {epoch} done | loss {epoch_loss:.4f} | acc {epoch_acc:.4f}')
+        logging.info(f"Epoch {epoch} done | loss {epoch_loss:.4f} | acc {epoch_acc:.4f}")
+
+        # skip validation metrics steps for final mode
+        if split_mode == 'final':
+            scheduler.step(epoch_loss)  # using training loss instead of val metrics
+
+            if save_checkpoint:
+                ckpt_dir = fold_dir / 'checkpoints'
+                ckpt_dir.mkdir(exist_ok=True)
+
+                # per epoch ckpt
+                state_dict_path = ckpt_dir / f'checkpoint_epoch{epoch}.pth'
+                torch.save(model.state_dict(), str(state_dict_path))
+                # final model (not based on metric, just most recent)
+                final_path =ckpt_dir / 'final.pth'
+                torch.save(model.state_dict(), str(final_path))
+
+            continue
 
         # final epoch evaluation
         val_metrics, _ = evaluate(model, val_loader, device, amp=amp)
@@ -331,13 +352,13 @@ def train_model(
             ckpt_dir.mkdir(exist_ok=True)
             best_path = ckpt_dir / 'best.pth'
             torch.save(model.state_dict(), str(best_path))
-            logging.info(f'New best model @ epoch {epoch} | {monitor_name}={best_val:.4f}| saved {best_path}')
+            logging.info(f"New best model @ epoch {epoch} | {monitor_name}={best_val:.4f}| saved {best_path}")
 
         # scheduler steps on same scalar used for checkpoint selection
         scheduler.step(current_val) # update LR scheduler with best monitor
 
         current_lr = optimiser.param_groups[0]['lr']
-        logging.info(f'Learning rate after epoch {epoch}: {current_lr:.6e}')
+        logging.info(f"Learning rate after epoch {epoch}: {current_lr:.6e}")
 
         if val_metrics.get('auroc', None) is None or np.isnan(val_metrics['auroc']):
             auroc_str = 'nan'
@@ -360,12 +381,12 @@ def train_model(
             ckpt_dir = fold_dir / 'checkpoints'
             ckpt_dir.mkdir(exist_ok=True)
 
-            state_dict_path = ckpt_dir / f'checkpoint_epoch{epoch}.pth'
+            state_dict_path = ckpt_dir / f"checkpoint_epoch{epoch}.pth"
             torch.save(model.state_dict(), str(state_dict_path))
-            logging.info(f'Checkpoint {epoch} saved to {state_dict_path}')
+            logging.info(f"Checkpoint {epoch} saved to {state_dict_path}")
 
     if split_mode == 'final':
-        logging.info('Final train/val mode: skipping test evaluation')
+        logging.info('Final train/val mode: skipping validation and test evaluation')
         test_metrics = None
 
     # test once per fold on best val ckpt
@@ -378,7 +399,7 @@ def train_model(
         test_metrics, _ = evaluate(model, test_loader, device, amp=amp)
 
         logging.info(
-            'Fold %d test; acc %.4f | balanced acc %.4f | AUROC %.4f | recall %.4f | precision %.4f | specificity %.4f | f1 %.4f',
+            "Fold %d test; acc %.4f | balanced acc %.4f | AUROC %.4f | recall %.4f | precision %.4f | specificity %.4f | f1 %.4f",
             fold_idx,
             # return nan if key doesn't exist
             test_metrics.get('accuracy', float('nan')),
@@ -408,9 +429,9 @@ def train_model(
         'split_seed': split_seed,
         'split_mode': split_mode,
         'test_patient': test_patient,
-        'best_epoch': best_epoch,
-        'best_val_monitor': best_monitor,
-        'best_val_score': best_val,
+        'best_epoch': None if split_mode == 'final' else best_epoch,
+        'best_val_monitor': None if split_mode == 'final' else best_monitor,
+        'best_val_score': None if split_mode == 'final' else best_val,
         'test_metrics': test_metrics
     }
 
@@ -426,7 +447,7 @@ def get_args():
     parser.add_argument('--grad-clip', type=float, default=1.0, help='gradient clipping max norm')
 
     parser.add_argument('--split-mode', choices=['kfold', 'lopo', 'final'], default='kfold', help='Data splitting mode')
-    parser.add_argument('--test-patients', nargs='*', default=None, help='Held-out patient IDs for lopo mode, e.g. gp003 gp008 gp019 gp021')
+    parser.add_argument('--test-patient', nargs='*', default=None, help='Held-out patient IDs for lopo mode, e.g. gp003 gp008 gp019 gp021')
     parser.add_argument('--val-size', type=float, default=0.15, help='Validation fraction from remaining non-test pool in lopo mode')
     parser.add_argument('--n-splits-per-patient', type=int, default=5, help='Number of repeated validation splits per held-out patient in lopo mode')
 
@@ -453,7 +474,7 @@ if __name__ == '__main__':
     # cpu vs gpu selection
     logging.basicConfig(level=logging.INFO, format='%(levelname)s: %(message)s')
     device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
-    logging.info(f'Using device {device}')
+    logging.info(f"Using device {device}")
 
     run_id = datetime.now().strftime('%Y-%m-%d_%H%M%S')
     run_dir = Path(args.out_root) / f"{run_id}"
@@ -468,10 +489,10 @@ if __name__ == '__main__':
         'band_range': [band_indices[0], band_indices[-1]],
         'selected_in_channels': len(band_indices),
         'optimiser': 'AdamW',
-        'monitor': 'val_auroc (fallback:val_balanced_acc)',
+        'monitor': None if args.split_mode == 'final' else 'val_auroc (fallback:val_balanced_acc)',
         'mode': 'max',
         'split_mode': args.split_mode,
-        'test_patients': args.test_patients,
+        'test_patient': args.test_patient,
         'val_size': args.val_size,
         'n_splits_per_patient': args.n_splits_per_patient,
         'args': vars(args)
@@ -483,7 +504,7 @@ if __name__ == '__main__':
 
     if args.split_mode == 'kfold':
         for fold_idx in range(args.kfold_k):
-            logging.info(f'---------- Starting fold {fold_idx}/{args.kfold_k - 1} ----------')
+            logging.info(f"---------- Starting fold {fold_idx}/{args.kfold_k - 1} ----------")
 
             selected_in_channels = len(band_indices)
             set_train_seed(args.train_seed)
@@ -495,7 +516,7 @@ if __name__ == '__main__':
             if device.type == 'cuda':
                 model = model.to(memory_format=torch.channels_last)
 
-            logging.info(f"Fold output dir: {run_dir / f'fold_{fold_idx}'}")
+            logging.info(f"Fold output dir: {run_dir / f"fold_{fold_idx}"}")
 
             result = train_model(
                 model=model,
@@ -521,15 +542,15 @@ if __name__ == '__main__':
 
 
     elif args.split_mode == 'lopo':
-        if not args.test_patients:
-            raise ValueError('LOPO mode, provide --test-patients')
+        if not args.test_patient:
+            raise ValueError('LOPO mode, provide --test-patient')
 
-        for test_patient in args.test_patients:
+        for test_patient in args.test_patient:
             for rep_idx in range(args.n_splits_per_patient):
                 current_split_seed = args.split_seed + rep_idx
 
                 logging.info(
-                    f'---------- Starting held-out test patient {test_patient} | split {rep_idx + 1}/{args.n_splits_per_patient} | split_seed={current_split_seed} ----------'
+                    f"---------- Starting held-out test patient {test_patient} | split {rep_idx + 1}/{args.n_splits_per_patient} | split_seed={current_split_seed} ----------"
                 )
 
                 selected_in_channels = len(band_indices)
@@ -542,7 +563,7 @@ if __name__ == '__main__':
                 if device.type == 'cuda':
                     model = model.to(memory_format=torch.channels_last)
 
-                logging.info(f"Run output dir: {run_dir / f'test_{test_patient}__splitseed_{current_split_seed}'}")
+                logging.info(f"Run output dir: {run_dir / f"test_{test_patient}__splitseed_{current_split_seed}"}")
 
                 result = train_model(
                     model=model,

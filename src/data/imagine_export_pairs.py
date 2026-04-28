@@ -45,7 +45,7 @@ class ImagineExportPairs(Dataset):
             raise ValueError("role must be 'train', 'val', 'test' or 'external'")
 
         if split_mode not in {'kfold', 'lopo', 'final'}:
-            raise ValueError("split_mode must be 'kfold' or 'lopo'")
+            raise ValueError("split_mode must be 'kfold', 'lopo' or 'final'")
 
         if split_mode == 'kfold':
             if kfold_k < 2:
@@ -63,8 +63,8 @@ class ImagineExportPairs(Dataset):
         if pairs is not None:
             self.ids = pairs
             logging.info(
-                f'ImagineExportPairs | subset={role} | fold={fold_idx} | '
-                f'pairs={len(self.ids)} | root={self.root} | (precomputed split)'
+                f"ImagineExportPairs | subset={role} | fold={fold_idx} | "
+                f"pairs={len(self.ids)} | root={self.root} | (precomputed split)"
             )
             return
 
@@ -83,7 +83,7 @@ class ImagineExportPairs(Dataset):
             required_cols.add('Mask Name')
 
         if not required_cols <= set(meta.columns):
-            raise ValueError(f'CSV must contain columns: {sorted(required_cols)}')     
+            raise ValueError(f"CSV must contain columns: {sorted(required_cols)}")     
         has_active = 'Active' in meta.columns
 
         if (role != 'external') and (not has_active):
@@ -137,10 +137,10 @@ class ImagineExportPairs(Dataset):
         # log once
         if role in {'train', 'external'}:
             logging.info(
-                f'Metadata CSV: total rows={n_csv_total} | '
-                f'dropped missing fields={n_drop_missing} | '
-                f'dropped unknown activity={n_drop_label} | '
-                f'eligible lesion rows (active/inactive)={len(meta)}, control rows (na)={n_controls}'
+                f"Metadata CSV: total rows={n_csv_total} | "
+                f"dropped missing fields={n_drop_missing} | "
+                f"dropped unknown activity={n_drop_label} | "
+                f"eligible lesion rows (active/inactive)={len(meta)}, control rows (na)={n_controls}"
             )
 
         # 2) BUILD CANDIDATE PAIRS
@@ -205,17 +205,17 @@ class ImagineExportPairs(Dataset):
         # log once
         if dropped and role in {'train', 'external'}:
             logging.warning(
-                f'Export File: Dropped {dropped} rows that could not form valid pairs '
-                f'(missing lesion={missing_m_count}, missing control={missing_c_count}, missing both={missing_both_count}).'
+                f"Export File: Dropped {dropped} rows that could not form valid pairs "
+                f"(missing lesion={missing_m_count}, missing control={missing_c_count}, missing both={missing_both_count})."
             )
             """
             # DEBUG FOR MISSING CUBES
             if missing_m_list:
-                logging.warning(f'Rows missing lesion cube: {missing_m_list}')
+                logging.warning(f"Rows missing lesion cube: {missing_m_list}")
             if missing_c_list:
-                logging.warning(f'Rows missing control cube: {missing_c_list}')
+                logging.warning(f"Rows missing control cube: {missing_c_list}")
             if missing_both_list:
-                logging.warning(f'Rows missing both cubes: {missing_both_list}')
+                logging.warning(f"Rows missing both cubes: {missing_both_list}")
             """
         
         if len(all_pairs) == 0:
@@ -224,7 +224,7 @@ class ImagineExportPairs(Dataset):
         # skip set splitting if using external test set
         if role == 'external':
             self.ids = all_pairs
-            logging.info(f'ImagineExportPairs | subset=external | pairs={len(self.ids)} | root={self.root}')
+            logging.info(f"ImagineExportPairs | subset=external | pairs={len(self.ids)} | root={self.root}")
             return
 
         # 4) SET SPLITTING - hold out stratified test set once, run stratified k-fold split on remaining train/val pool
@@ -327,24 +327,17 @@ class ImagineExportPairs(Dataset):
             }
 
         else:
-            labels_all = np.array([p[2] for p in all_pairs], dtype=np.int64)
-            X_all = np.arange(len(all_pairs))
-
-            sss = StratifiedShuffleSplit(n_splits=1, test_size=val_size, random_state=split_seed)
-
-            for train_idx, val_idx in sss.split(X_all, labels_all):
-                break
-
-            train_pairs = [all_pairs[i] for i in train_idx]
-            val_pairs = [all_pairs[i] for i in val_idx]
+            # no val or test set in final mode, model trained on full dataset
+            train_pairs = [(uid_m, uid_c, label) for (uid_m, uid_c, label) in all_pairs]
+            val_pairs = []  # NO VAL PAIRS
             test_pairs = [] # NO TEST PAIRS
 
             self.split_info = {
                 'split_mode': 'final',
                 'train_n_pairs': len(train_pairs),
-                'val_n_pairs': len(val_pairs),
-                'val_size': val_size,
-                'split_seed': split_seed
+                'val_n_pairs': 0,
+                'test_n_pairs': 0,
+                'val_size': None
             }
 
 
@@ -365,19 +358,19 @@ class ImagineExportPairs(Dataset):
 
         if split_mode == 'kfold':
             logging.info(
-                f'ImagineExportPairs | subset={role} | split_mode=kfold | k={kfold_k} | fold={fold_idx} | '
-                f'pairs={len(self.ids)} | root={self.root}'
+                f"ImagineExportPairs | subset={role} | split_mode=kfold | k={kfold_k} | fold={fold_idx} | "
+                f"pairs={len(self.ids)} | root={self.root}"
             )
         elif split_mode == 'lopo':
             logging.info(
-                f'ImagineExportPairs | subset={role} | split_mode=lopo | '
-                f'test_patient={self.split_info['test_patient']} | '
-                f'pairs={len(self.ids)} | root={self.root}'
+                f"ImagineExportPairs | subset={role} | split_mode=lopo | "
+                f"test_patient={self.split_info['test_patient']} | "
+                f"pairs={len(self.ids)} | root={self.root}"
             )
         else:
             logging.info(
-                f'ImagineExportPairs | subset={role} | split_mode=final | '
-                f'pairs={len(self.ids)} | root={self.root}'        
+                f"ImagineExportPairs | subset={role} | split_mode=final | "
+                f"pairs={len(self.ids)} | root={self.root}"        
             )
     # required Dataset API
     def __len__(self) -> int:
@@ -420,7 +413,7 @@ class ImagineExportPairs(Dataset):
             'label': torch.tensor(int(activity), dtype=torch.long),
             'lesion_id': uid_m,
             'control_id': uid_c,
-            'pair_id': f'{uid_m}_{uid_c}'
+            'pair_id': f"{uid_m}_{uid_c}"
         }
         return sample
     
@@ -435,7 +428,7 @@ class ImagineExportPairs(Dataset):
             bil = raw.reshape(H, C, W)
         except ValueError as e:
             raise ValueError(
-                f'Unexpected file size for {path}. Expected {H*C*W}, got {raw.size}.'
+                f"Unexpected file size for {path}. Expected {H*C*W}, got {raw.size}."
             ) from e
         
         chw = np.transpose(bil, (1, 0, 2))  # (C, H, W)

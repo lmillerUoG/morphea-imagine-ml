@@ -120,7 +120,7 @@ def evaluate_with_ablation(model, loader, device, band_indices=None, branch_mode
                 xm = apply_band_ablation(xm, band_indices)
                 xc = apply_band_ablation(xc, band_indices)
             else:
-                raise ValueError(f'Unknown branch_mode: {branch_mode}')
+                raise ValueError(f"Unknown branch_mode: {branch_mode}")
 
         # forward pass
         logits = model(xm, xc, mm, mc)
@@ -232,7 +232,7 @@ def main():
     
     # device & model
     device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
-    logging.info(f'Using device: {device}')
+    logging.info(f"Using device: {device}")
 
     model = PAClassifier(n_channels=args.in_channels, n_classes=args.classes, base=32).to(device)
 
@@ -321,7 +321,7 @@ def main():
     out_dir.mkdir(parents=True, exist_ok=True)
 
     if args.out_name is None:
-        out_csv = out_dir / f'fold_{args.fold_idx}_splitseed_{args.split_seed}_ablation.csv'
+        out_csv = out_dir / f"fold_{args.fold_idx}_splitseed_{args.split_seed}_ablation.csv"
     else:
         out_csv = out_dir / args.out_name
 
